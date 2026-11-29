@@ -1,5 +1,28 @@
 # Sprint Review and Scope Audit
 
+## Scrumban: continuous pull (never wait for the next sprint)
+
+Sprints timebox reviews (`Part A` / `Part B`), reporting, and release rhythm —
+they are **never** a gate that stops a PO from dispatching work. An AI agent
+line that finishes its current sprint early must **never** go idle waiting for
+rollover. Whenever sub-session slots (`sub_sessions_normal`..`sub_sessions_max`)
+are free, pull continuously in this order:
+
+1. Unblocked `Ready` items in the current sprint.
+2. Unblocked `Ready` items planned for the **next or future sprints** — pull
+   them forward by reassigning `Sprint` to the current sprint at hand-out.
+3. Unassigned `Ready` items, then `Backlog` items — refine into `Ready`, assign
+   the current sprint at hand-out, and dispatch (and cover unclaimed
+   `po:<peer>` issues after `peer_po_issue_cover_wait`).
+4. When the current sprint, future sprints, and `Backlog` have no unblocked
+   work left — read `roadmap_sources` + product gaps and proactively brainstorm
+   3–5 concrete next backlog proposals with the owner via popup.
+
+Owner approval gates stay unchanged: defects, security, reliability, tech debt,
+follow-ups, and approved backlog/future-sprint items pull forward autonomously,
+while new customer-visible features, pricing changes, or unapproved roadmap
+pivots still go through the owner via popup.
+
 ## Add sprints
 
 One PO adds sprints, so two writes never race: the sprint keeper, the PO of the

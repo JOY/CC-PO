@@ -996,6 +996,18 @@ Antigravity.
   hard `quota`/`error` state (where Antigravity locks auto-wake until user
   input), it alerts after the first unanswered wake with unlock instructions.
 
+### Upgrading to 2.20.1
+
+- **Scrumban continuous pull (never idle waiting for the next sprint):**
+  Codifies Scrumban in `SKILL.md`, `references/sprint-review.md`, and both
+  Antigravity & Claude gatekeeper wake prompts (`WAKE_PROMPT_VERSION = 3`).
+  Sprints remain timeboxed for Sprint Review (`Part A` / `Part B`) and
+  reporting, but never block work: when the current sprint's `Ready` queue is
+  empty, POs pull forward unblocked `Ready` items from future sprints (assigning
+  the current sprint at hand-out) or refine `Backlog` into the current sprint,
+  and brainstorm 3–5 concrete next proposals via popup only when current sprint,
+  future sprints, and `Backlog` are genuinely empty.
+
 ## License
 
 [MIT](LICENSE)
