@@ -235,7 +235,7 @@ function buildClaudeWakeMessage({ po, config, evalResult, restartTimes, nowIso }
     && !evalResult.isPaused
     && (activeSubCount === 0 || evalResult.signals?.safetyHeartbeat?.mode === 'backlog')
   ) {
-    message += ` Dispatchable open issues (${dispatchableBacklogNumbers.length}): ${formatIssueSample(dispatchableBacklogNumbers, 8)}. Action required: do NOT end with a no-op digest while slots are free (${activeSubCount}/${subSessionsNormal}) — pull Ready/Backlog issues (or cover unclaimed po:<peer> issues after peer_po_issue_cover_wait) and dispatch sub-sessions now; if an issue is genuinely blocked or waiting on ${owner}, label it blocked or owner-action instead of silently idling.`;
+    message += ` Dispatchable open issues (${dispatchableBacklogNumbers.length}): ${formatIssueSample(dispatchableBacklogNumbers, 8)}. Action required: do NOT end with a no-op digest while slots are free (${activeSubCount}/${subSessionsNormal}) — pull Ready/Backlog or pull forward future-sprint issues into the current sprint (Scrumban: never wait for the next sprint; or cover unclaimed po:<peer> issues after peer_po_issue_cover_wait) and dispatch sub-sessions now; if an issue is genuinely blocked or waiting on ${owner}, label it blocked or owner-action instead of silently idling.`;
   }
   if (untriagedIssueNumbers.length > 0 && !evalResult.isPaused) {
     message += ` Untriaged open issues (no line:* label, ${untriagedIssueNumbers.length}): ${formatIssueSample(untriagedIssueNumbers, 5)} — triage and label if within your repo scope.`;

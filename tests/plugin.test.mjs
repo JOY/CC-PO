@@ -787,9 +787,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.20.0 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.20.0');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.20.0');
+test('the version is 2.20.1 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.20.1');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.20.1');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -4021,7 +4021,7 @@ test('2.19.3 separate peer_po_issue_cover_wait (default 240m, quota never shorte
 // PAUSED line guard, WAKE_PROMPT_VERSION upgrade reset, waiting-for-user skip + popup alert,
 // and hard-error unlock alert.
 test('2.20.0 action-forcing wakes, paused guard, waiting-for-user skip, and hard-error unlock alert', () => {
-  assert.equal(WAKE_PROMPT_VERSION, 2);
+  assert.ok(WAKE_PROMPT_VERSION >= 2);
   assert.equal(isPausedCheckIn('# Give PO\n\n## STATE: PAUSED (by owner #339)\n'), true);
   assert.equal(isPausedCheckIn('# Give PO\n\n## STATE: IDLE\n'), false);
 
@@ -4257,4 +4257,65 @@ test('2.20.0 action-forcing wakes, paused guard, waiting-for-user skip, and hard
   assert.match(skill, /never sleep with 0 sub-sessions while open issues remain/);
   assert.match(wakeUps, /self-contained and action-forcing/);
   assert.match(readme, /### Upgrading to 2\.20\.0/);
+});
+
+// 2.20.1: Scrumban continuous pull (never wait for the next sprint; pull forward future-sprint Ready/Backlog).
+test('2.20.1 Scrumban continuous pull in SKILL.md, sprint-review.md, and gatekeeper wake prompts', () => {
+  assert.equal(WAKE_PROMPT_VERSION, 3);
+  const t0 = Date.parse('2026-11-29T10:00:00Z');
+  const poId = '9d900347-0000-0000-0000-000000000002';
+  const openIssues = [
+    { number: 3001, state: 'OPEN', labels: [{ name: 'line:core' }], updatedAt: '2026-11-28T00:00:00Z', comments: [] },
+  ];
+  const prevState = {
+    poStates: {
+      [poId]: {
+        issueFingerprints: { '3001': buildIssueFingerprint(openIssues[0]) },
+        prFingerprints: {},
+        idleBacklogWakes: 2,
+        idleBacklogSig: '3001',
+        wakePromptVersion: 2, // stale v2.20.0 -> resets once for v2.20.1 Scrumban wake
+      },
+    },
+  };
+  const agyRes = evaluateGatekeeper({
+    config: {
+      repo: 'DOS/Example',
+      owner: 'JOY',
+      heartbeatActiveMinutes: 180,
+      heartbeatIdleMinutes: 720,
+      multiSignal: true,
+      pos: [{ title: 'Core PO', conversationId: poId, labels: ['line:core'] }],
+    },
+    poInspections: new Map([['Core PO', { po: { conversationId: poId, lastPlannerMs: t0, lastActivityMs: t0, isRunning: false, consecutiveUnansweredWakes: 0 }, subSessions: [] }]]),
+    restartTimes: {},
+    openPrs: [],
+    openIssues,
+    prevState,
+    nowMs: t0 + 65 * 60_000,
+  });
+  assert.ok(agyRes.actions[0].message);
+  assert.match(agyRes.actions[0].message, /Scrumban: never wait for the next sprint/);
+  assert.match(agyRes.actions[0].message, /pull forward future-sprint issues into the current sprint/);
+
+  const claudeRes = evaluateClaudeGatekeeper({
+    repo: 'DOS/Example',
+    pos: [{ title: 'Core PO', sessionId: poId, labels: ['line:core'] }],
+    sessions: [{ id: poId, title: 'Core PO', isRunning: false, lastActivityAt: new Date(t0).toISOString() }],
+    openPrs: [],
+    openIssues,
+    prevState,
+    config: { owner: 'JOY', heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
+    nowMs: t0 + 65 * 60_000,
+  });
+  assert.equal(claudeRes.wakeList.length, 1);
+  assert.match(claudeRes.wakeList[0].message, /Scrumban: never wait for the next sprint/);
+
+  const skill = read('plugins/cc-po/skills/product-owner/SKILL.md');
+  const sprintReview = read('plugins/cc-po/skills/product-owner/references/sprint-review.md');
+  const readme = read('README.md');
+  assert.match(skill, /Scrumban\):\*?\* Sprints timebox reviews, never block work/);
+  assert.match(skill, /never idle waiting for the next sprint/);
+  assert.match(sprintReview, /## Scrumban: continuous pull \(never wait for the next sprint\)/);
+  assert.match(readme, /### Upgrading to 2\.20\.1/);
 });
