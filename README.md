@@ -973,6 +973,29 @@ Antigravity.
   peer sub-session still blocks cover, and the covering PO finishes the issue
   once the peer returns.
 
+### Upgrading to 2.20.0
+
+- **Action-forcing, self-contained gatekeeper wake messages (fixes POs replying
+  "no changes, going back to sleep" while backlog sits idle):** Both
+  `agy-gatekeeper.mjs` and `claude-gatekeeper-eval.mjs` now embed the exact
+  **dispatchable open issue numbers**, **untriaged open issues** (no `line:*`
+  label, assigned once per repo), and **`ready-for-prod` issues** awaiting
+  Production promotion directly into every wake prompt, explicitly forbidding a
+  no-op digest while sub-session slots are free (`0/N`) and prompting
+  empty-backlog 3–5 item brainstorming via popup when a non-paused line is
+  genuinely empty. Bumps `WAKE_PROMPT_VERSION = 2` to reset stale
+  `idleBacklogWakes` once on upgrade so idle POs receive the new prompt within
+  one `backlog` cycle (`60m`), and steps unchanged backlog heartbeats gently to
+  `360m` after 3 wakes.
+- **Paused lines (`STATE: PAUSED` / `paused: true`), popup wait guard, and
+  hard-error unlock alerts:** Lines marked `STATE: PAUSED` in their check-in
+  file (or `paused: true` in config) stay on the `idle` (`720m`) tier instead of
+  waking every 1–3h. When a PO is waiting on an unanswered `ask_question` popup,
+  `agy-gatekeeper.mjs` skips stacking redundant `SYSTEM_MESSAGE` wakes
+  (`skipped: waiting-for-user`) and sends a clear macOS alert; when a PO hits a
+  hard `quota`/`error` state (where Antigravity locks auto-wake until user
+  input), it alerts after the first unanswered wake with unlock instructions.
+
 ## License
 
 [MIT](LICENSE)

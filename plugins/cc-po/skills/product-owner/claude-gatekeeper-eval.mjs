@@ -176,10 +176,28 @@ function normalizeSessionRecord(raw) {
   };
 }
 
+function formatIssueSample(numbers, limit = 8) {
+  const sample = numbers.slice(0, limit).map((n) => `#${n}`).join(', ');
+  return numbers.length > limit ? `${sample} (+${numbers.length - limit} more)` : sample;
+}
+
 function buildClaudeWakeMessage({ po, config, evalResult, restartTimes, nowIso }) {
   const owner = config.owner || 'owner';
   const language = config.language || 'English';
-  const { reasons, readyPrs, changedPrs, stalledSubs, triggeredIssues, idleSubs, restartAfterActivity } = evalResult;
+  const {
+    reasons,
+    readyPrs,
+    changedPrs,
+    stalledSubs,
+    triggeredIssues,
+    dispatchableBacklogNumbers = [],
+    readyForProdIssueNumbers = [],
+    untriagedIssueNumbers = [],
+    subSessionsNormal = 3,
+    activeSubCount = 0,
+    idleSubs,
+    restartAfterActivity,
+  } = evalResult;
 
   const readyText = readyPrs === null
     ? 'unknown, the gh query failed'
@@ -211,6 +229,28 @@ function buildClaudeWakeMessage({ po, config, evalResult, restartTimes, nowIso }
   if (triggeredIssues.length > 0) {
     const detail = triggeredIssues.map((i) => `#${i.number} (${i.trigger})`).join(', ');
     message += ` Issues needing attention: ${detail}.`;
+  }
+  if (
+    dispatchableBacklogNumbers.length > 0
+    && !evalResult.isPaused
+    && (activeSubCount === 0 || evalResult.signals?.safetyHeartbeat?.mode === 'backlog')
+  ) {
+    message += ` Dispatchable open issues (${dispatchableBacklogNumbers.length}): ${formatIssueSample(dispatchableBacklogNumbers, 8)}. Action required: do NOT end with a no-op digest while slots are free (${activeSubCount}/${subSessionsNormal}) — pull Ready/Backlog issues (or cover unclaimed po:<peer> issues after peer_po_issue_cover_wait) and dispatch sub-sessions now; if an issue is genuinely blocked or waiting on ${owner}, label it blocked or owner-action instead of silently idling.`;
+  }
+  if (untriagedIssueNumbers.length > 0 && !evalResult.isPaused) {
+    message += ` Untriaged open issues (no line:* label, ${untriagedIssueNumbers.length}): ${formatIssueSample(untriagedIssueNumbers, 5)} — triage and label if within your repo scope.`;
+  }
+  if (readyForProdIssueNumbers.length > 0 && !evalResult.isPaused) {
+    message += ` Ready-for-prod issues awaiting Production release (${readyForProdIssueNumbers.length}): ${formatIssueSample(readyForProdIssueNumbers, 5)} — check if a dev->main promotion batch is due.`;
+  }
+  if (
+    evalResult.signals?.safetyHeartbeat?.mode === 'idle'
+    && !evalResult.isPaused
+    && dispatchableBacklogNumbers.length === 0
+    && (!readyPrs || readyPrs.length === 0)
+    && idleSubs.length === 0
+  ) {
+    message += ` Line has 0 open PRs, 0 sub-sessions, and 0 dispatchable issues: if verified dev work awaits Production, advance promotion; otherwise if Ready and Backlog are genuinely empty and you have not recently proposed next work, read roadmap_sources + product gaps and proactively brainstorm 3-5 concrete next backlog proposals with ${owner} via popup.`;
   }
   if (evalResult.signals?.quotaRecoveryProbe) {
     message += ' Quota recovery probe: check availability and resume paused sub-sessions if recovered.';
@@ -263,6 +303,7 @@ export function evaluateClaudeGatekeeper({
   const skipped = [];
   const nextPoStates = { ...prevPoStates };
   const activeSessions = sessionList !== null ? sessionList.filter((s) => !s.archived) : null;
+  let untriagedAssigned = false;
 
   for (const po of pos) {
     const title = cleanTitle(po?.title);
@@ -318,6 +359,8 @@ export function evaluateClaudeGatekeeper({
 
     const stateKey = matchedSession.id || title;
     const prevPoState = prevPoStates[stateKey] || prevPoStates[title] || null;
+    const includeUntriaged = po.triageUntriaged === true || (!untriagedAssigned && po.triageUntriaged !== false);
+    if (includeUntriaged) untriagedAssigned = true;
 
     const evalResult = evaluateSignals({
       po,
@@ -330,6 +373,7 @@ export function evaluateClaudeGatekeeper({
       config: evalConfig,
       nowMs,
       multiSignal: true,
+      includeUntriaged,
     });
 
     if (!evalResult.shouldWake) {

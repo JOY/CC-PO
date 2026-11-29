@@ -21,6 +21,7 @@ export const MAX_SUBAGENT_QUOTA_PROBES = 3;
 export const DEFAULT_DEBOUNCE_MS = 90_000;
 export const DEFAULT_STALE_RUNNING_MS = 15 * 60_000;
 export const DEFAULT_LOCK_TTL_MS = 120_000;
+export const WAKE_PROMPT_VERSION = 2;
 
 const FAIL_CONCLUSIONS = new Set([
   'FAILURE',
@@ -35,6 +36,9 @@ const PENDING_STATES = new Set(['PENDING', 'QUEUED', 'IN_PROGRESS', 'EXPECTED', 
 const PR_ATTENTION_STATUSES = new Set(['CLEAN', 'UNSTABLE', 'CHANGES_REQUESTED', 'DIRTY']);
 const BLOCKED_ISSUE_LABEL_RE = /^(?:blocked|status:blocked|on-hold|waiting|in-progress|claimed)$/i;
 const OWNER_HOLD_LABEL_RE = /^(?:owner[-_]?action|waiting[-_]?owner|needs[-_]?owner|on[-_]?hold|hold|wontfix|duplicate|invalid)$/i;
+const READY_FOR_PROD_LABEL_RE = /^ready[-_ ]?for[-_ ]?prod$/i;
+const LINE_LABEL_RE = /^line:/i;
+const PAUSED_CHECKIN_RE = /(?:^|\n)\s*(?:#{1,3}\s*)?(?:STATE|Status)\s*:\s*PAUSED\b/i;
 const HANDOFF_COMMENT_RE = /(?:^|\n)\s*handoff\s*:/i;
 const CLAIM_OR_CHECKPOINT_RE = /(?:^|\n)\s*(?:claim|checkpoint)\s*:/i;
 const RELEASE_OR_DONE_RE = /(?:^|\n)\s*(?:release|handoff|done)\s*:/i;
@@ -88,6 +92,10 @@ export function normalizePoLabels(po) {
     return [po.label.trim()];
   }
   return [];
+}
+
+export function isPausedCheckIn(text) {
+  return typeof text === 'string' && PAUSED_CHECKIN_RE.test(text);
 }
 
 function positiveInt(value, fallback) {
@@ -493,6 +501,7 @@ export function evaluateSignals({
   config = {},
   nowMs = Date.now(),
   multiSignal,
+  includeUntriaged = false,
 } = {}) {
   if (!session) {
     return {
@@ -504,10 +513,17 @@ export function evaluateSignals({
       changedPrs: [],
       stalledSubs: [],
       triggeredIssues: [],
+      dispatchableBacklogNumbers: [],
+      readyForProdIssueNumbers: [],
+      untriagedIssueNumbers: [],
       idleSubs: [],
       restartAfterActivity: false,
       consecutiveUnansweredWakes: 0,
       shouldAlertBackoff: false,
+      shouldAlertWaitingForUser: false,
+      lastTurnStatus: null,
+      hasError: false,
+      isPaused: Boolean(po?.paused),
       nextPoState: prevPoState ? { ...prevPoState } : {},
     };
   }
@@ -584,6 +600,38 @@ export function evaluateSignals({
   const consecutiveUnanswered = Math.max(transcriptUnanswered, stateUnanswered);
   const lastTurnStatus = session.lastTurnStatus ?? session.lastErrorType ?? null;
   const poIsQuotaOrError = lastTurnStatus === 'quota' || lastTurnStatus === 'error';
+  const poHasError = Boolean(session.hasError || poIsQuotaOrError);
+  const poIsPaused = Boolean(po?.paused || session?.isPaused);
+  const restartAfterActivityEarly = latestRestartMs > 0 && latestRestartMs > lastPlannerMs;
+
+  // When a PO is actively blocked on an unanswered ask_question popup, Antigravity queues
+  // SYSTEM_MESSAGEs without running a planner turn until the owner answers. Skip waking to avoid
+  // stacking redundant messages and surface a waiting-for-user alert instead.
+  if (useMultiSignal && session.waitingForUser && !restartAfterActivityEarly) {
+    return {
+      shouldWake: false,
+      skipped: 'waiting-for-user',
+      reasons: [],
+      signals: { waitingForUser: true },
+      readyPrs: null,
+      changedPrs: [],
+      stalledSubs: [],
+      triggeredIssues: [],
+      dispatchableBacklogNumbers: [],
+      readyForProdIssueNumbers: [],
+      untriagedIssueNumbers: [],
+      idleSubs: [],
+      restartAfterActivity: false,
+      consecutiveUnansweredWakes: consecutiveUnanswered,
+      shouldAlertBackoff: false,
+      shouldAlertWaitingForUser: true,
+      lastTurnStatus,
+      hasError: poHasError,
+      isPaused: poIsPaused,
+      nextPoState: preservedState,
+    };
+  }
+
   const freshQuotaSubs = (subSessions ?? []).filter((s) => {
     if (s?.lastTurnStatus !== 'quota') return false;
     const subMs = typeof s.lastActivityMs === 'number' ? s.lastActivityMs : (s.lastPlannerMs ?? 0);
@@ -603,6 +651,7 @@ export function evaluateSignals({
   const backoffMaxMin = positiveInt(config?.backoffMaxMinutes, DEFAULT_BACKOFF_MAX_MINUTES);
   const quotaBaseMin = positiveInt(config?.quotaProbeBaseMinutes, DEFAULT_QUOTA_PROBE_BASE_MINUTES);
   const quotaMaxMin = positiveInt(config?.quotaProbeMaxMinutes, DEFAULT_QUOTA_PROBE_MAX_MINUTES);
+  const shouldAlertBackoff = consecutiveUnanswered >= 2 || (poHasError && consecutiveUnanswered >= 1);
 
   // Backoff gate when previous wake(s) went unanswered by the PO.
   // A fresh restart occurring after the last failed wake bypasses backoff so recovery isn't delayed.
@@ -623,10 +672,17 @@ export function evaluateSignals({
         changedPrs: [],
         stalledSubs: [],
         triggeredIssues: [],
+        dispatchableBacklogNumbers: [],
+        readyForProdIssueNumbers: [],
+        untriagedIssueNumbers: [],
         idleSubs: [],
         restartAfterActivity: false,
         consecutiveUnansweredWakes: consecutiveUnanswered,
-        shouldAlertBackoff: consecutiveUnanswered >= 2,
+        shouldAlertBackoff,
+        shouldAlertWaitingForUser: false,
+        lastTurnStatus,
+        hasError: poHasError,
+        isPaused: poIsPaused,
         nextPoState: preservedState,
       };
     }
@@ -795,6 +851,10 @@ export function evaluateSignals({
   const currentIssueFingerprints = {};
   const triggeredIssues = [];
   const dispatchableBacklogNumbers = [];
+  const readyForProdIssueNumbers = [];
+  const untriagedIssueNumbers = [];
+  const subSessionsNormal = positiveInt(config?.subSessionsNormal ?? po?.subSessionsNormal, DEFAULT_SUB_SESSIONS_NORMAL);
+  const activeSubCount = Array.isArray(subSessions) ? subSessions.length : 0;
   const issueCooldownMinutes = positiveInt(config?.issueCooldownMinutes, DEFAULT_ISSUE_COOLDOWN_MINUTES);
   const issueCooldownMs = issueCooldownMinutes * 60_000;
   const prevIssueAlerts = prevPoState?.issueAlertedAt && typeof prevPoState.issueAlertedAt === 'object'
@@ -810,8 +870,21 @@ export function evaluateSignals({
       const names = normalizeLabelNames(issue.labels);
       return poLabels.length === 0 || poLabels.some((lbl) => names.includes(lbl));
     });
-    const subSessionsNormal = positiveInt(config?.subSessionsNormal ?? po?.subSessionsNormal, DEFAULT_SUB_SESSIONS_NORMAL);
-    const activeSubCount = Array.isArray(subSessions) ? subSessions.length : 0;
+    if (includeUntriaged && poLabels.length > 0) {
+      for (const issue of validIssues) {
+        if (String(issue.state ?? 'OPEN').toUpperCase() !== 'OPEN') continue;
+        const names = normalizeLabelNames(issue.labels);
+        const hasAnyLineLabel = names.some((l) => LINE_LABEL_RE.test(l));
+        if (hasAnyLineLabel) continue;
+        const isBlocked = names.some((l) => BLOCKED_ISSUE_LABEL_RE.test(l));
+        const isOwnerHeld = names.some((l) => OWNER_HOLD_LABEL_RE.test(l));
+        const isReadyForProd = names.some((l) => READY_FOR_PROD_LABEL_RE.test(l));
+        if (!isBlocked && !isOwnerHeld && !isReadyForProd) {
+          untriagedIssueNumbers.push(issue.number);
+        }
+      }
+      untriagedIssueNumbers.sort((a, b) => b - a);
+    }
     const hasFreeSlot = activeSubCount < subSessionsNormal;
     const prevIssueFps = prevPoState?.issueFingerprints && typeof prevPoState.issueFingerprints === 'object'
       ? prevPoState.issueFingerprints
@@ -822,7 +895,10 @@ export function evaluateSignals({
       const labels = normalizeLabelNames(issue.labels);
       const isBlocked = labels.some((l) => BLOCKED_ISSUE_LABEL_RE.test(l));
       const isOwnerHeld = labels.some((l) => OWNER_HOLD_LABEL_RE.test(l));
-      if (!isBlocked && !isOwnerHeld && !hasActiveClaimComment(issue.comments)) {
+      const isReadyForProd = labels.some((l) => READY_FOR_PROD_LABEL_RE.test(l));
+      if (isReadyForProd) {
+        readyForProdIssueNumbers.push(issue.number);
+      } else if (!isBlocked && !isOwnerHeld && !hasActiveClaimComment(issue.comments)) {
         dispatchableBacklogNumbers.push(issue.number);
       }
 
@@ -847,6 +923,7 @@ export function evaluateSignals({
       const justUnblocked = Boolean(prevIssueFps && prevFp !== undefined && wasBlocked && !isBlocked);
       const isDispatchable = hasFreeSlot
         && !isBlocked
+        && !isReadyForProd
         && !cls.isClaimOrCheckpoint
         && !hasActiveClaimComment(issue.comments)
         && (isNewlyOnLine || justUnblocked);
@@ -866,6 +943,8 @@ export function evaluateSignals({
         });
       }
     }
+    dispatchableBacklogNumbers.sort((a, b) => b - a);
+    readyForProdIssueNumbers.sort((a, b) => b - a);
     if (triggeredIssues.length > 0) {
       reasons.push('issue-dispatchable-or-owner-reply');
       signals.issueDispatchableOrOwnerReply = triggeredIssues;
@@ -942,7 +1021,7 @@ export function evaluateSignals({
     }
   } else {
     const hasWorkInFlight = Boolean((ownPrs && ownPrs.length > 0) || (Array.isArray(subSessions) && subSessions.length > 0));
-    const hasDispatchableBacklog = !hasWorkInFlight && dispatchableBacklogNumbers.length > 0;
+    const hasDispatchableBacklog = !poIsPaused && !hasWorkInFlight && dispatchableBacklogNumbers.length > 0;
     const backlogSig = hasDispatchableBacklog
       ? [...dispatchableBacklogNumbers].sort((a, b) => a - b).join(',')
       : '';
@@ -959,7 +1038,9 @@ export function evaluateSignals({
       DEFAULT_HEARTBEAT_IDLE_MINUTES,
     );
 
-    const sameIdleBacklog = hasDispatchableBacklog && prevPoState?.idleBacklogSig === backlogSig;
+    const sameIdleBacklog = hasDispatchableBacklog
+      && prevPoState?.idleBacklogSig === backlogSig
+      && prevPoState?.wakePromptVersion === WAKE_PROMPT_VERSION;
     const prevIdleBacklogWakes = sameIdleBacklog
       ? Math.max(0, Number(prevPoState?.idleBacklogWakes ?? 0) || 0)
       : 0;
@@ -968,13 +1049,20 @@ export function evaluateSignals({
 
     let mode = 'idle';
     let thresholdMin = hbIdleMin;
-    if (hasWorkInFlight) {
+    if (poIsPaused) {
+      mode = 'idle';
+      thresholdMin = hbIdleMin;
+    } else if (hasWorkInFlight) {
       mode = 'active';
       thresholdMin = hbActiveMin;
     } else if (hasDispatchableBacklog) {
       mode = 'backlog';
-      const stepFactor = 2 ** Math.min(2, prevIdleBacklogWakes);
-      thresholdMin = Math.min(Math.max(hbDispatchMin, hbActiveMin), hbDispatchMin * stepFactor);
+      if (prevIdleBacklogWakes >= 3) {
+        thresholdMin = Math.min(hbIdleMin, Math.max(hbActiveMin, 360));
+      } else {
+        const stepFactor = 2 ** Math.min(2, prevIdleBacklogWakes);
+        thresholdMin = Math.min(Math.max(hbDispatchMin, hbActiveMin), hbDispatchMin * stepFactor);
+      }
     }
 
     if (heartbeatIdleMs >= thresholdMin * 60_000) {
@@ -984,6 +1072,9 @@ export function evaluateSignals({
         idleMinutes: Math.floor(idleMs / 60_000),
         thresholdMinutes: thresholdMin,
         dispatchableBacklogCount: dispatchableBacklogNumbers.length,
+        readyForProdCount: readyForProdIssueNumbers.length,
+        untriagedCount: untriagedIssueNumbers.length,
+        paused: poIsPaused,
       };
       if (mode === 'backlog') {
         nextIdleBacklogWakes = prevIdleBacklogWakes + 1;
@@ -1005,7 +1096,30 @@ export function evaluateSignals({
     subagentQuotaProbe: nextSubQuotaProbe,
     idleBacklogWakes: nextIdleBacklogWakes,
     idleBacklogSig: nextIdleBacklogSig,
+    wakePromptVersion: WAKE_PROMPT_VERSION,
     lastEvaluatedAtMs: nowMs,
+  };
+
+  const sharedPayload = {
+    signals,
+    readyPrs,
+    changedPrs,
+    stalledSubs,
+    triggeredIssues,
+    dispatchableBacklogNumbers,
+    readyForProdIssueNumbers,
+    untriagedIssueNumbers,
+    subSessionsNormal,
+    activeSubCount,
+    idleSubs,
+    restartAfterActivity,
+    consecutiveUnansweredWakes: consecutiveUnanswered,
+    shouldAlertBackoff,
+    shouldAlertWaitingForUser: false,
+    lastTurnStatus,
+    hasError: poHasError,
+    isPaused: poIsPaused,
+    nextPoState,
   };
 
   if (reasons.length === 0) {
@@ -1013,16 +1127,7 @@ export function evaluateSignals({
       shouldWake: false,
       skipped: 'no-reason',
       reasons: [],
-      signals,
-      readyPrs,
-      changedPrs,
-      stalledSubs,
-      triggeredIssues,
-      idleSubs,
-      restartAfterActivity,
-      consecutiveUnansweredWakes: consecutiveUnanswered,
-      shouldAlertBackoff: consecutiveUnanswered >= 2,
-      nextPoState,
+      ...sharedPayload,
     };
   }
 
@@ -1030,15 +1135,6 @@ export function evaluateSignals({
     shouldWake: true,
     skipped: null,
     reasons,
-    signals,
-    readyPrs,
-    changedPrs,
-    stalledSubs,
-    triggeredIssues,
-    idleSubs,
-    restartAfterActivity,
-    consecutiveUnansweredWakes: consecutiveUnanswered,
-    shouldAlertBackoff: consecutiveUnanswered >= 2,
-    nextPoState,
+    ...sharedPayload,
   };
 }
