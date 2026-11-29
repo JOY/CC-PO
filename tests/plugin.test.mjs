@@ -18,7 +18,9 @@ import {
   evaluateSignals,
   extractIssueLabelsFromFingerprint,
   isMultiSignalMode,
+  isPausedCheckIn,
   releasePoLock,
+  WAKE_PROMPT_VERSION,
 } from '../plugins/cc-po/skills/product-owner/gatekeeper-core.mjs';
 import {
   defaultQueryOpenIssues,
@@ -785,9 +787,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.19.3 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.19.3');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.19.3');
+test('the version is 2.20.0 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.20.0');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.20.0');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -4013,4 +4015,246 @@ test('2.19.3 separate peer_po_issue_cover_wait (default 240m, quota never shorte
   assert.doesNotMatch(handoff, /idle\/quiet `>= peer_po_cover_wait` \(or quota-exhausted\)/);
   assert.match(skill, /after `peer_po_issue_cover_wait`, default 240m/);
   assert.match(readme, /### Upgrading to 2\.19\.3/);
+});
+
+// 2.20.0: action-forcing wake messages (dispatchable/untriaged/ready-for-prod/empty brainstorm),
+// PAUSED line guard, WAKE_PROMPT_VERSION upgrade reset, waiting-for-user skip + popup alert,
+// and hard-error unlock alert.
+test('2.20.0 action-forcing wakes, paused guard, waiting-for-user skip, and hard-error unlock alert', () => {
+  assert.equal(WAKE_PROMPT_VERSION, 2);
+  assert.equal(isPausedCheckIn('# Give PO\n\n## STATE: PAUSED (by owner #339)\n'), true);
+  assert.equal(isPausedCheckIn('# Give PO\n\n## STATE: IDLE\n'), false);
+
+  const t0 = Date.parse('2026-11-29T00:00:00Z');
+  const poId = '9d900347-0000-0000-0000-000000000001';
+  const session = {
+    conversationId: poId,
+    lastPlannerMs: t0,
+    lastActivityMs: t0,
+    isRunning: false,
+    consecutiveUnansweredWakes: 0,
+  };
+  const openIssues = [
+    { number: 2047, state: 'OPEN', labels: [], updatedAt: '2026-11-28T10:00:00Z', comments: [] },
+    { number: 2028, state: 'OPEN', labels: [{ name: 'line:platform' }], updatedAt: '2026-11-27T15:00:00Z', comments: [] },
+    { number: 1966, state: 'OPEN', labels: [{ name: 'line:platform' }], updatedAt: '2026-11-24T13:00:00Z', comments: [] },
+    { number: 1950, state: 'OPEN', labels: [{ name: 'line:platform' }, { name: 'ready-for-prod' }], updatedAt: '2026-11-24T10:00:00Z', comments: [] },
+  ];
+  const prevStateStaleVersion = {
+    poStates: {
+      [poId]: {
+        issueFingerprints: {
+          '2028': buildIssueFingerprint(openIssues[1]),
+          '1966': buildIssueFingerprint(openIssues[2]),
+          '1950': buildIssueFingerprint(openIssues[3]),
+        },
+        prFingerprints: {},
+        idleBacklogWakes: 4, // stale v2.19.2 count without wakePromptVersion=2
+        idleBacklogSig: '1966,2028',
+      },
+    },
+  };
+
+  // 1) Stale idleBacklogWakes resets once on upgrade to WAKE_PROMPT_VERSION=2, wakes at 65m,
+  //    and wake message embeds dispatchable, untriaged, and ready-for-prod issues (both AGY & Claude).
+  const cfg = {
+    repo: 'DOS/DOS.Me',
+    owner: 'JOY',
+    heartbeatActiveMinutes: 180,
+    heartbeatIdleMinutes: 720,
+    multiSignal: true,
+    pos: [{ title: 'Platform PO', conversationId: poId, labels: ['line:platform'] }],
+  };
+  const poInspections = new Map([['Platform PO', { po: session, subSessions: [] }]]);
+  const agyRes = evaluateGatekeeper({
+    config: cfg,
+    poInspections,
+    restartTimes: {},
+    openPrs: [],
+    openIssues,
+    prevState: prevStateStaleVersion,
+    nowMs: t0 + 65 * 60_000,
+  });
+  assert.equal(agyRes.actions.length, 1);
+  assert.ok(agyRes.actions[0].message, 'should wake at 65m after WAKE_PROMPT_VERSION upgrade reset');
+  assert.match(agyRes.actions[0].message, /Dispatchable open issues \(2\): #2028, #1966/);
+  assert.match(agyRes.actions[0].message, /do NOT end with a no-op digest/);
+  assert.match(agyRes.actions[0].message, /Untriaged open issues \(no line:\* label, 1\): #2047/);
+  assert.match(agyRes.actions[0].message, /Ready-for-prod issues awaiting Production release \(1\): #1950/);
+  assert.equal(agyRes.nextPoStates[poId].wakePromptVersion, WAKE_PROMPT_VERSION);
+
+  // Claude evaluator emits the exact same action-forcing directives.
+  const claudeRes = evaluateClaudeGatekeeper({
+    repo: 'DOS/DOS.Me',
+    pos: [{ title: 'Platform PO', sessionId: poId, labels: ['line:platform'] }],
+    sessions: [{ id: poId, title: 'Platform PO', isRunning: false, lastActivityAt: new Date(t0).toISOString() }],
+    openPrs: [],
+    openIssues,
+    prevState: prevStateStaleVersion,
+    config: { owner: 'JOY', heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
+    nowMs: t0 + 65 * 60_000,
+  });
+  assert.equal(claudeRes.wakeList.length, 1);
+  assert.match(claudeRes.wakeList[0].message, /Dispatchable open issues \(2\): #2028, #1966/);
+  assert.match(claudeRes.wakeList[0].message, /Untriaged open issues \(no line:\* label, 1\): #2047/);
+  assert.match(claudeRes.wakeList[0].message, /Ready-for-prod issues awaiting Production release \(1\): #1950/);
+
+  // 2) After 3 unchanged backlog wakes on WAKE_PROMPT_VERSION=2, threshold steps gently to 360m.
+  const rAfter3 = evaluateSignals({
+    po: cfg.pos[0],
+    session,
+    subSessions: [],
+    openPrs: [],
+    openIssues,
+    prevPoState: {
+      ...prevStateStaleVersion.poStates[poId],
+      idleBacklogWakes: 3,
+      wakePromptVersion: WAKE_PROMPT_VERSION,
+    },
+    config: cfg,
+    nowMs: t0 + 200 * 60_000,
+    multiSignal: true,
+  });
+  assert.equal(rAfter3.shouldWake, false, '200m < 360m after 3 unchanged backlog wakes');
+  const rAfter3At365 = evaluateSignals({
+    po: cfg.pos[0],
+    session,
+    subSessions: [],
+    openPrs: [],
+    openIssues,
+    prevPoState: {
+      ...prevStateStaleVersion.poStates[poId],
+      idleBacklogWakes: 3,
+      wakePromptVersion: WAKE_PROMPT_VERSION,
+    },
+    config: cfg,
+    nowMs: t0 + 365 * 60_000,
+    multiSignal: true,
+  });
+  assert.equal(rAfter3At365.shouldWake, true);
+  assert.equal(rAfter3At365.signals.safetyHeartbeat?.thresholdMinutes, 360);
+
+  // 3) Empty non-paused line waking on idle tier (725m) gets the proactive 3-5 item brainstorm directive.
+  const agyEmpty = evaluateGatekeeper({
+    config: cfg,
+    poInspections,
+    restartTimes: {},
+    openPrs: [],
+    openIssues: [],
+    prevState: { poStates: { [poId]: { issueFingerprints: {}, prFingerprints: {}, wakePromptVersion: WAKE_PROMPT_VERSION } } },
+    nowMs: t0 + 725 * 60_000,
+  });
+  assert.ok(agyEmpty.actions[0].message);
+  assert.match(agyEmpty.actions[0].message, /proactively brainstorm 3-5 concrete next backlog proposals with JOY via popup/);
+
+  // 4) PAUSED line (po.paused=true or session.isPaused=true) stays in idle tier (720m), NOT backlog (60m).
+  const rPaused = evaluateSignals({
+    po: { title: 'Give PO', label: 'line:platform', paused: true },
+    session,
+    subSessions: [],
+    openPrs: [],
+    openIssues,
+    prevPoState: prevStateStaleVersion.poStates[poId],
+    config: cfg,
+    nowMs: t0 + 200 * 60_000,
+    multiSignal: true,
+  });
+  assert.equal(rPaused.shouldWake, false);
+  assert.equal(rPaused.skipped, 'no-reason');
+
+  // 5) End-to-end runGatekeeper: open ask_question popup -> skipped 'waiting-for-user', 0 sends, macOS alert sent;
+  //    once GENERIC DONE step completes, waitingForUser clears cleanly.
+  const dir = mkdtempSync(join(tmpdir(), 'ccpo-2200-'));
+  try {
+    const brainDir = join(dir, 'brain');
+    const execDataDir = join(dir, 'exec-data');
+    const turnStatusDir = join(dir, 'turn-status');
+    const lockDir = join(dir, 'locks');
+    const logDir = join(brainDir, poId, '.system_generated', 'logs');
+    mkdirSync(logDir, { recursive: true });
+    mkdirSync(execDataDir, { recursive: true });
+    mkdirSync(turnStatusDir, { recursive: true });
+    const trFile = join(logDir, 'transcript.jsonl');
+    const askStep = {
+      step_index: 10,
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      created_at: new Date(t0).toISOString(),
+      tool_calls: [{ name: 'ask_question', args: {} }],
+      content: 'Pick Wave E6',
+    };
+    writeFileSync(trFile, `${JSON.stringify(askStep)}\n`, 'utf8');
+    utimesSync(trFile, new Date(t0), new Date(t0));
+
+    const cfgPath = join(dir, 'gk.json');
+    writeFileSync(cfgPath, JSON.stringify({
+      repo: 'DOS/Rate-Services',
+      owner: 'JOY',
+      brainDir,
+      heartbeatActiveMinutes: 180,
+      heartbeatIdleMinutes: 720,
+      pos: [{ title: 'Rate Services PO', conversationId: poId, label: 'line:services' }],
+    }), 'utf8');
+
+    const alerts = [];
+    let sent = 0;
+    const rWait = runGatekeeper(cfgPath, {
+      env: { ANTIGRAVITY_EXECUTABLE_DATA_DIR: execDataDir },
+      nowMs: t0 + 90 * 60_000,
+      turnStatusDir,
+      lockDir,
+      getRestartTimes: () => ({ bootTime: new Date(t0 - 3600_000).toISOString(), appStartTime: new Date(t0 - 3600_000).toISOString() }),
+      queryOpenPrs: () => [],
+      queryOpenIssues: () => [{ number: 100, state: 'OPEN', labels: [{ name: 'line:services' }], updatedAt: new Date(t0 - 10_000).toISOString(), comments: [] }],
+      sendMessage: () => { sent += 1; },
+      notify: (t, m) => { alerts.push({ t, m }); return true; },
+    });
+    assert.equal(sent, 0, 'must not spam SYSTEM_MESSAGE on top of open ask_question popup');
+    assert.equal(rWait.actions[0].skipped, 'waiting-for-user');
+    assert.equal(alerts.length, 1);
+    assert.match(alerts[0].m, /waiting for your popup answer/);
+
+    // Now owner answers the popup (step 11 GENERIC DONE) -> waitingForUser clears immediately.
+    const answerStep = {
+      step_index: 11,
+      type: 'GENERIC',
+      status: 'DONE',
+      created_at: new Date(t0 + 91 * 60_000).toISOString(),
+      content: 'A1: (Recommended)',
+    };
+    writeFileSync(trFile, `${JSON.stringify(askStep)}\n${JSON.stringify(answerStep)}\n`, 'utf8');
+    const inspAfterAnswer = inspectConversation(brainDir, poId, t0 + 95 * 60_000, { readTurnStatus: false });
+    assert.equal(inspAfterAnswer.waitingForUser, false, 'GENERIC DONE step must clear waitingForUser');
+
+    // 6) Hard error + 1 unanswered wake triggers shouldAlertBackoff with unlock message.
+    const rErrBackoff = evaluateSignals({
+      po: { title: 'AnNhan PO', label: 'line:workbench' },
+      session: {
+        ...session,
+        hasError: true,
+        lastTurnStatus: 'quota',
+        consecutiveUnansweredWakes: 1,
+        lastWakeAtMs: t0 + 10 * 60_000,
+      },
+      subSessions: [],
+      openPrs: [],
+      openIssues: [],
+      prevPoState: {},
+      config: cfg,
+      nowMs: t0 + 25 * 60_000,
+      multiSignal: true,
+    });
+    assert.equal(rErrBackoff.skipped, 'backoff');
+    assert.equal(rErrBackoff.shouldAlertBackoff, true, 'hard error + 1 unanswered wake must trigger unlock alert');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 7) Docs check.
+  const skill = read('plugins/cc-po/skills/product-owner/SKILL.md');
+  const wakeUps = read('plugins/cc-po/skills/product-owner/references/wake-ups.md');
+  const readme = read('README.md');
+  assert.match(skill, /never sleep with 0 sub-sessions while open issues remain/);
+  assert.match(wakeUps, /self-contained and action-forcing/);
+  assert.match(readme, /### Upgrading to 2\.20\.0/);
 });

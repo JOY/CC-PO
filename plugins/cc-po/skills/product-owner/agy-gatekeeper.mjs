@@ -38,6 +38,7 @@ import {
   expandHome,
   inferProfileName,
   isMultiSignalMode,
+  isPausedCheckIn,
   parseTimeMs,
   readJsonState,
   releasePoLock,
@@ -219,6 +220,7 @@ export function inspectConversation(brainDir, conversationId, nowMs = Date.now()
   let lastErrorType = null;
   let sentMessageInCurrentTurn = false;
   let askedUserPending = false;
+  let pendingAskStepIndex = null;
 
   const spawnedSubagents = [];
   const pendingByStepIndex = new Map();
@@ -244,6 +246,7 @@ export function inspectConversation(brainDir, conversationId, nowMs = Date.now()
         lastWakeAtMs = null;
         lastErrorType = null;
         askedUserPending = false;
+        pendingAskStepIndex = null;
       } else {
         lastErrorType = classifyErrorText(step.content || step.error || stepStatus);
       }
@@ -268,15 +271,25 @@ export function inspectConversation(brainDir, conversationId, nowMs = Date.now()
             sentMessageInCurrentTurn = true;
           } else if (toolName === 'ask_question' || toolName === 'AskUserQuestion') {
             askedUserPending = true;
+            pendingAskStepIndex = baseIndex !== null ? baseIndex + 1 + i : null;
           }
         }
       }
     } else if (stepType === 'ERROR_MESSAGE') {
       lastErrorType = classifyErrorText(step.content || step.error || '');
     } else {
+      if (askedUserPending && stepType === 'GENERIC' && stepStatus === 'DONE') {
+        if (pendingAskStepIndex === null || step.step_index === pendingAskStepIndex) {
+          askedUserPending = false;
+          pendingAskStepIndex = null;
+        }
+      }
       if (WAKE_STEP_TYPES.has(stepType)) {
         sentMessageInCurrentTurn = false;
-        if (stepType === 'USER_INPUT') askedUserPending = false;
+        if (stepType === 'USER_INPUT') {
+          askedUserPending = false;
+          pendingAskStepIndex = null;
+        }
         if (isGatekeeperWakeText(step.content, stepType)) {
           consecutiveUnansweredWakes += 1;
           if (createdMs !== null) lastWakeAtMs = createdMs;
@@ -373,10 +386,28 @@ export function inspectConversation(brainDir, conversationId, nowMs = Date.now()
   };
 }
 
+function formatIssueSample(numbers, limit = 8) {
+  const sample = numbers.slice(0, limit).map((n) => `#${n}`).join(', ');
+  return numbers.length > limit ? `${sample} (+${numbers.length - limit} more)` : sample;
+}
+
 function buildWakeMessage({ po, config, evalResult, restartTimes, nowIso, useMultiSignal }) {
   const owner = config.owner || 'owner';
   const language = config.language || 'English';
-  const { reasons, readyPrs, changedPrs, stalledSubs, triggeredIssues, idleSubs, restartAfterActivity } = evalResult;
+  const {
+    reasons,
+    readyPrs,
+    changedPrs,
+    stalledSubs,
+    triggeredIssues,
+    dispatchableBacklogNumbers = [],
+    readyForProdIssueNumbers = [],
+    untriagedIssueNumbers = [],
+    subSessionsNormal = 3,
+    activeSubCount = 0,
+    idleSubs,
+    restartAfterActivity,
+  } = evalResult;
 
   const readyText = readyPrs === null
     ? 'unknown, the gh query failed'
@@ -410,6 +441,28 @@ function buildWakeMessage({ po, config, evalResult, restartTimes, nowIso, useMul
       const detail = triggeredIssues.map((i) => `#${i.number} (${i.trigger})`).join(', ');
       message += ` Issues needing attention: ${detail}.`;
     }
+    if (
+      dispatchableBacklogNumbers.length > 0
+      && !evalResult.isPaused
+      && (activeSubCount === 0 || evalResult.signals?.safetyHeartbeat?.mode === 'backlog')
+    ) {
+      message += ` Dispatchable open issues (${dispatchableBacklogNumbers.length}): ${formatIssueSample(dispatchableBacklogNumbers, 8)}. Action required: do NOT end with a no-op digest while slots are free (${activeSubCount}/${subSessionsNormal}) — pull Ready/Backlog issues (or cover unclaimed po:<peer> issues after peer_po_issue_cover_wait) and dispatch sub-sessions now; if an issue is genuinely blocked or waiting on ${owner}, label it blocked or owner-action instead of silently idling.`;
+    }
+    if (untriagedIssueNumbers.length > 0 && !evalResult.isPaused) {
+      message += ` Untriaged open issues (no line:* label, ${untriagedIssueNumbers.length}): ${formatIssueSample(untriagedIssueNumbers, 5)} — triage and label if within your repo scope.`;
+    }
+    if (readyForProdIssueNumbers.length > 0 && !evalResult.isPaused) {
+      message += ` Ready-for-prod issues awaiting Production release (${readyForProdIssueNumbers.length}): ${formatIssueSample(readyForProdIssueNumbers, 5)} — check if a dev->main promotion batch is due.`;
+    }
+    if (
+      evalResult.signals?.safetyHeartbeat?.mode === 'idle'
+      && !evalResult.isPaused
+      && dispatchableBacklogNumbers.length === 0
+      && (!readyPrs || readyPrs.length === 0)
+      && idleSubs.length === 0
+    ) {
+      message += ` Line has 0 open PRs, 0 sub-sessions, and 0 dispatchable issues: if verified dev work awaits Production, advance promotion; otherwise if Ready and Backlog are genuinely empty and you have not recently proposed next work, read roadmap_sources + product gaps and proactively brainstorm 3-5 concrete next backlog proposals with ${owner} via popup.`;
+    }
     if (evalResult.signals?.quotaRecoveryProbe) {
       message += ' Quota recovery probe: verify model quota availability and resume paused subagents if recovered.';
     }
@@ -440,6 +493,7 @@ export function evaluateGatekeeper({
 
   const actions = [];
   const nextPoStates = {};
+  let untriagedAssigned = false;
 
   for (const po of config.pos ?? []) {
     const title = cleanCellTitle(po.title);
@@ -452,6 +506,8 @@ export function evaluateGatekeeper({
 
     const stateKey = inspection.po.conversationId || title;
     const prevPoState = prevPoStates[stateKey] || prevPoStates[title] || null;
+    const includeUntriaged = po.triageUntriaged === true || (!untriagedAssigned && po.triageUntriaged !== false);
+    if (includeUntriaged) untriagedAssigned = true;
     const evalResult = evaluateSignals({
       po,
       session: inspection.po,
@@ -463,6 +519,7 @@ export function evaluateGatekeeper({
       config,
       nowMs,
       multiSignal: useMultiSignal,
+      includeUntriaged,
     });
 
     nextPoStates[stateKey] = evalResult.nextPoState;
@@ -474,6 +531,10 @@ export function evaluateGatekeeper({
         skipped: evalResult.skipped,
         consecutiveUnansweredWakes: evalResult.consecutiveUnansweredWakes,
         shouldAlertBackoff: evalResult.shouldAlertBackoff,
+        shouldAlertWaitingForUser: evalResult.shouldAlertWaitingForUser,
+        lastTurnStatus: evalResult.lastTurnStatus,
+        hasError: evalResult.hasError,
+        isPaused: evalResult.isPaused,
         backoffRemainingMs: evalResult.backoffRemainingMs,
       });
       continue;
@@ -495,6 +556,10 @@ export function evaluateGatekeeper({
       signals: evalResult.signals,
       consecutiveUnansweredWakes: evalResult.consecutiveUnansweredWakes,
       shouldAlertBackoff: evalResult.shouldAlertBackoff,
+      shouldAlertWaitingForUser: evalResult.shouldAlertWaitingForUser,
+      lastTurnStatus: evalResult.lastTurnStatus,
+      hasError: evalResult.hasError,
+      isPaused: evalResult.isPaused,
       message,
     });
   }
@@ -894,7 +959,10 @@ export function runGatekeeper(configPath, deps = {}) {
       const checkInPath = po.checkInFile ? expandHome(po.checkInFile, home) : '';
       const checkInText = checkInPath && existsSync(checkInPath) ? readFileSync(checkInPath, 'utf8') : '';
       const poInfo = selectPoInspection(brainDir, po, checkInText, nowMs, inspectOpts);
-      if (poInfo) excludedPoIds.add(poInfo.conversationId);
+      if (poInfo) {
+        poInfo.isPaused = Boolean(po.paused || isPausedCheckIn(checkInText));
+        excludedPoIds.add(poInfo.conversationId);
+      }
       rawEntries.push({ po, title, checkInText, poInfo });
     }
 
@@ -982,13 +1050,31 @@ export function runGatekeeper(configPath, deps = {}) {
       const prevForPo = prevPoStates[stateKey] || prevPoStates[action.title] || {};
       const candidateForPo = nextPoStates[stateKey] || prevForPo;
 
-      // Optional macOS alert when PO has >= 2 consecutive unanswered wakes (e.g., quota exhausted).
+      // Optional macOS alert when PO is waiting for an unanswered ask_question popup.
+      if (action.shouldAlertWaitingForUser && !dryRun && config.notifyOnBackoff !== false) {
+        const lastWaitingMs = typeof prevForPo.lastWaitingAlertAtMs === 'number' ? prevForPo.lastWaitingAlertAtMs : 0;
+        if (lastWaitingMs === 0 || (nowMs - lastWaitingMs) >= BACKOFF_ALERT_COOLDOWN_MS) {
+          const sentAlert = notify(
+            `CC-PO Gatekeeper (${config.repo})`,
+            `${action.title} is waiting for your popup answer — open chat to unblock.`,
+          );
+          if (sentAlert) {
+            candidateForPo.lastWaitingAlertAtMs = nowMs;
+            prevForPo.lastWaitingAlertAtMs = nowMs;
+          }
+        }
+      }
+
+      // Optional macOS alert when PO has unanswered wakes (stuck on error/quota or unresponsive).
       if (action.shouldAlertBackoff && !dryRun && config.notifyOnBackoff !== false) {
         const lastAlertMs = typeof prevForPo.lastBackoffAlertAtMs === 'number' ? prevForPo.lastBackoffAlertAtMs : 0;
         if (lastAlertMs === 0 || (nowMs - lastAlertMs) >= BACKOFF_ALERT_COOLDOWN_MS) {
+          const alertBody = action.hasError
+            ? `${action.title} is stuck on ${action.lastTurnStatus || 'error'} (${action.consecutiveUnansweredWakes} unanswered wake(s)) — open chat and send a message to unlock.`
+            : `${action.title} has ${action.consecutiveUnansweredWakes} unanswered wakes (possible quota/error or open popup) — check chat.`;
           const sentAlert = notify(
             `CC-PO Gatekeeper (${config.repo})`,
-            `${action.title} has ${action.consecutiveUnansweredWakes} unanswered wakes (possible quota/error).`,
+            alertBody,
           );
           if (sentAlert) {
             candidateForPo.lastBackoffAlertAtMs = nowMs;

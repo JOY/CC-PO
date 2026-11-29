@@ -39,8 +39,8 @@ and defaults are in `config-schema.md` next to this skill.
 
 ## Keep the context small
 
-- State lives on GitHub and in the check-in file (`<= 6144` bytes / `6 KB`; see [Wake-ups](./references/wake-ups.md) and [Handoff and parallel POs](./references/handoff-and-parallel.md)).
-- A wake turn is short (do only what the wake needs; a quiet wake with nothing to do gets a one-line digest). Read only what the reason needs. Never re-read a long log, transcript or diff already summarised.
+- State lives on GitHub and in the check-in file (`<= 6144` bytes / `6 KB`; [Wake-ups](./references/wake-ups.md), [Handoff](./references/handoff-and-parallel.md)).
+- A wake turn is short (one-line digest only when slots full, `PAUSED`, or all blocked; never sleep with 0 sub-sessions while open issues remain). Read only what the reason needs. Never re-read a long log, transcript or diff already summarised.
 - Keep tool output short: cut the output with `--jq` and `--limit`. Delegate wide reads. Offload board `item-list`, audits, and diffs/logs to read-only subagents (`po-explorer` / `research` on `flash`, `po-reviewer`, `po-security-reviewer`) or `run_workflow`, returning compact digests (`<= 30` lines). Never read a session transcript or a long file into the PO (no `export_transcript`, no bulk `list_events`).
 - The PO is one long-lived session. It relies on the app's automatic context compaction and never asks the owner to compact it, restart it or open a new PO session because of its context size; where supported, proactively `/compact` around ~100K–120K tokens (or `po_context_compact_tokens`) to avoid ~300K cold-wake bloat. A PO ignores any "Handoff notice" or "Context notice" in a wake message.
 

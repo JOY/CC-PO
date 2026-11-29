@@ -97,9 +97,23 @@ backwards compatible:
      backoff (`30m -> 60m -> 120m` probe / `1h -> 2h -> 4h` unanswered backoff,
      plus optional macOS alert) so quota recovery wakes the PO without spam or
      silent deadlocks.
-  6. `safety-heartbeat` — `gatekeeper_heartbeat_active_minutes` (`180` min by
-     default) while the line has work in flight, and
-     `gatekeeper_heartbeat_idle_minutes` (`720` min by default) when idle.
+  6. `safety-heartbeat` — 3-tier heartbeat: `backlog` (`60m -> 120m -> 180m`,
+     stepping to `360m` after 3 unchanged wakes) when `0` PRs & `0` subagents
+     are active yet unblocked/unclaimed/non-`ready-for-prod` issues exist;
+     `gatekeeper_heartbeat_active_minutes` (`180` min by default) while the line
+     has work in flight; and `gatekeeper_heartbeat_idle_minutes` (`720` min by
+     default) when truly idle or `STATE: PAUSED` / `paused: true`.
+  In `v2.20.0`, wake messages are **self-contained and action-forcing** on both
+  Antigravity and Claude Desktop: they list dispatchable open issues (forbidding
+  a no-op digest while slots are free), untriaged open issues (no `line:*`
+  label, routed once per repo), and `ready-for-prod` issues awaiting Production
+  promotion, and explicitly trigger empty-backlog brainstorming via popup when
+  a non-paused line reaches `0` PRs / `0` subagents / `0` dispatchable issues.
+  When a PO is blocked on an unanswered `ask_question` popup, `agy-gatekeeper`
+  skips sending redundant `SYSTEM_MESSAGE` wakes (`skipped: waiting-for-user`)
+  and sends a macOS alert (4h cooldown); when a PO crashes into a hard error
+  (`quota`/`error`) where Antigravity locks auto-wake until `USER_INPUT`, it
+  alerts after the first unanswered wake with unlock instructions.
   State persists atomically to `ANTIGRAVITY_EXECUTABLE_DATA_DIR/state.json`,
   protected by **Profile Affinity Guard** (checks `ANTIGRAVITY_PROFILE`,
   `ANTIGRAVITY_APP_DATA_DIR`, and `ANTIGRAVITY_EXECUTABLE_DATA_DIR` against
