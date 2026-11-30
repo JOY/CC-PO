@@ -813,11 +813,81 @@ function defaultSendMessage(conversationId, message, resolvedCmd = resolveAgentA
   }
 }
 
-export function sendMacNotification(title, message, execSync = spawnSync) {
+const TERMINAL_NOTIFIER_CANDIDATES = [
+  '/opt/homebrew/bin/terminal-notifier',
+  '/usr/local/bin/terminal-notifier',
+];
+
+export function resolveMacAppBundleId(agentApiFile, options = {}) {
+  const exists = options.existsSync ?? existsSync;
+  const readFile = options.readFileSync ?? readFileSync;
+  const execSync = options.execSync ?? spawnSync;
+  if (typeof agentApiFile !== 'string' || !agentApiFile) return '';
+  const match = agentApiFile.match(/^(.*?\.app)\/Contents\//);
+  if (!match || !match[1]) return '';
+  const plistPath = join(match[1], 'Contents', 'Info.plist');
+  if (!exists(plistPath)) return '';
   try {
-    const safeTitle = String(title || 'CC-PO Gatekeeper').replace(/["\\\r\n]+/g, ' ').trim();
-    const safeMsg = String(message || '').replace(/["\\\r\n]+/g, ' ').trim();
-    const script = `display notification "${safeMsg}" with title "${safeTitle}"`;
+    const raw = readFile(plistPath, 'utf8');
+    const xmlMatch = raw.match(/<key>\s*CFBundleIdentifier\s*<\/key>\s*<string>([^<]+)<\/string>/);
+    if (xmlMatch && xmlMatch[1] && xmlMatch[1].trim()) return xmlMatch[1].trim();
+  } catch {
+    // Fall through to PlistBuddy for binary plists.
+  }
+  try {
+    const res = execSync('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleIdentifier', plistPath], {
+      encoding: 'utf8',
+      shell: false,
+      timeout: 5_000,
+    });
+    if (res.status === 0 && res.stdout && res.stdout.trim()) return res.stdout.trim();
+  } catch {
+    // Ignore PlistBuddy errors.
+  }
+  return '';
+}
+
+export function resolveTerminalNotifierPath(options = {}) {
+  const exists = options.existsSync ?? existsSync;
+  if (typeof options.notifierBin === 'string' && options.notifierBin.trim() && exists(options.notifierBin.trim())) {
+    return options.notifierBin.trim();
+  }
+  for (const candidate of TERMINAL_NOTIFIER_CANDIDATES) {
+    if (exists(candidate)) return candidate;
+  }
+  return '';
+}
+
+export function sendMacNotification(title, message, optionsOrExecSync = spawnSync) {
+  const opts = typeof optionsOrExecSync === 'function'
+    ? { execSync: optionsOrExecSync }
+    : (optionsOrExecSync && typeof optionsOrExecSync === 'object' ? optionsOrExecSync : {});
+  const execSync = opts.execSync ?? spawnSync;
+  const safeTitle = String(title || 'CC-PO Gatekeeper').replace(/["\\\r\n]+/g, ' ').trim();
+  const safeMsg = String(message || '').replace(/["\\\r\n]+/g, ' ').trim();
+  const safeSubtitle = typeof opts.subtitle === 'string' ? opts.subtitle.replace(/["\\\r\n]+/g, ' ').trim() : '';
+  const safeGroup = typeof opts.group === 'string' ? opts.group.replace(/[^A-Za-z0-9._:/-]+/g, '-').trim() : '';
+  const safeActivate = typeof opts.activateBundleId === 'string' && /^[A-Za-z0-9_.-]+$/.test(opts.activateBundleId.trim())
+    ? opts.activateBundleId.trim()
+    : '';
+
+  const notifierPath = opts.useOsascriptOnly ? '' : resolveTerminalNotifierPath(opts);
+  if (notifierPath) {
+    try {
+      const args = ['-title', safeTitle, '-message', safeMsg];
+      if (safeSubtitle) args.push('-subtitle', safeSubtitle);
+      if (safeGroup) args.push('-group', safeGroup);
+      if (safeActivate) args.push('-activate', safeActivate);
+      const res = execSync(notifierPath, args, { encoding: 'utf8', shell: false, timeout: 5_000 });
+      if (res.status === 0) return true;
+    } catch {
+      // Fall through to osascript fallback.
+    }
+  }
+
+  try {
+    const subtitleClause = safeSubtitle ? ` subtitle "${safeSubtitle}"` : '';
+    const script = `display notification "${safeMsg}" with title "${safeTitle}"${subtitleClause}`;
     const res = execSync('osascript', ['-e', script], { encoding: 'utf8', shell: false, timeout: 5_000 });
     return res.status === 0;
   } catch {
@@ -1037,7 +1107,13 @@ export function runGatekeeper(configPath, deps = {}) {
       ? config.sendTimeoutMs
       : DEFAULT_SEND_TIMEOUT_MS;
     const send = deps.sendMessage ?? ((id, msg) => defaultSendMessage(id, msg, agentApi, sendTimeoutMs));
-    const notify = deps.notify ?? ((t, m) => (platform === 'darwin' && !deps.sendMessage ? sendMacNotification(t, m) : false));
+    const activateBundleId = platform === 'darwin' ? resolveMacAppBundleId(agentApi.file) : '';
+    const notify = deps.notify ?? ((t, m, meta = {}) => (
+      platform === 'darwin' && !deps.sendMessage
+        ? sendMacNotification(t, m, { ...meta, activateBundleId })
+        : false
+    ));
+    const notifyTitle = profile ? `CC-PO Gatekeeper [${profile}] (${config.repo})` : `CC-PO Gatekeeper (${config.repo})`;
 
     const summaryParts = [];
     const sendFailedTitles = new Set();
@@ -1049,14 +1125,16 @@ export function runGatekeeper(configPath, deps = {}) {
       const stateKey = action.conversationId || action.title;
       const prevForPo = prevPoStates[stateKey] || prevPoStates[action.title] || {};
       const candidateForPo = nextPoStates[stateKey] || prevForPo;
+      const alertMeta = { subtitle: action.title, group: `cc-po:${config.repo}:${stateKey}` };
 
       // Optional macOS alert when PO is waiting for an unanswered ask_question popup.
       if (action.shouldAlertWaitingForUser && !dryRun && config.notifyOnBackoff !== false) {
         const lastWaitingMs = typeof prevForPo.lastWaitingAlertAtMs === 'number' ? prevForPo.lastWaitingAlertAtMs : 0;
         if (lastWaitingMs === 0 || (nowMs - lastWaitingMs) >= BACKOFF_ALERT_COOLDOWN_MS) {
           const sentAlert = notify(
-            `CC-PO Gatekeeper (${config.repo})`,
+            notifyTitle,
             `${action.title} is waiting for your popup answer — open chat to unblock.`,
+            alertMeta,
           );
           if (sentAlert) {
             candidateForPo.lastWaitingAlertAtMs = nowMs;
@@ -1073,8 +1151,9 @@ export function runGatekeeper(configPath, deps = {}) {
             ? `${action.title} is stuck on ${action.lastTurnStatus || 'error'} (${action.consecutiveUnansweredWakes} unanswered wake(s)) — open chat and send a message to unlock.`
             : `${action.title} has ${action.consecutiveUnansweredWakes} unanswered wakes (possible quota/error or open popup) — check chat.`;
           const sentAlert = notify(
-            `CC-PO Gatekeeper (${config.repo})`,
+            notifyTitle,
             alertBody,
+            alertMeta,
           );
           if (sentAlert) {
             candidateForPo.lastBackoffAlertAtMs = nowMs;
