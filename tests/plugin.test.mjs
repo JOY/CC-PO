@@ -34,9 +34,11 @@ import {
   readTurnStatus,
   resolveAgentApiCommand,
   resolveBrainDir,
+  resolveMacAppBundleId,
   resolvePoConversationId,
   runGatekeeper,
   RUNNING_MTIME_WINDOW_MS,
+  sendMacNotification,
 } from '../plugins/cc-po/skills/product-owner/agy-gatekeeper.mjs';
 import {
   evaluateClaudeGatekeeper,
@@ -787,9 +789,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.20.1 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.20.1');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.20.1');
+test('the version is 2.20.2 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.20.2');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.20.2');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -4318,4 +4320,65 @@ test('2.20.1 Scrumban continuous pull in SKILL.md, sprint-review.md, and gatekee
   assert.match(skill, /never idle waiting for the next sprint/);
   assert.match(sprintReview, /## Scrumban: continuous pull \(never wait for the next sprint\)/);
   assert.match(readme, /### Upgrading to 2\.20\.1/);
+});
+
+// 2.20.2: clickable macOS notifications via terminal-notifier + -activate <CFBundleIdentifier> + [profile] title.
+test('2.20.2 macOS Gatekeeper notifications use terminal-notifier with profile bundle activation and fallback to osascript', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ccpo-2202-'));
+  try {
+    const appDir = join(dir, 'Antigravity Profiles', 'acc3', 'Antigravity (acc3).app', 'Contents');
+    mkdirSync(join(appDir, 'Resources', 'bin'), { recursive: true });
+    writeFileSync(
+      join(appDir, 'Info.plist'),
+      '<?xml version="1.0" encoding="UTF-8"?><plist><dict><key>CFBundleIdentifier</key><string>local.antigravity.profiles.acc3</string></dict></plist>',
+      'utf8',
+    );
+    const binPath = join(appDir, 'Resources', 'bin', 'language_server');
+    assert.equal(resolveMacAppBundleId(binPath), 'local.antigravity.profiles.acc3');
+    assert.equal(resolveMacAppBundleId('/nonexistent/bin'), '');
+
+    // 1) When terminal-notifier exists, invokes it with -title, -message, -subtitle, -group, -activate (no osascript).
+    const calls = [];
+    const okTn = sendMacNotification('CC-PO Gatekeeper [acc3] (DOS/AnNhan)', 'Waiting for popup answer.', {
+      notifierBin: '/opt/homebrew/bin/terminal-notifier',
+      existsSync: (p) => p === '/opt/homebrew/bin/terminal-notifier',
+      subtitle: 'Em An Workbench PO',
+      group: 'cc-po:DOS/AnNhan:bc808c96',
+      activateBundleId: 'local.antigravity.profiles.acc3',
+      execSync: (cmd, args) => {
+        calls.push({ cmd, args });
+        return { status: 0, stdout: '', stderr: '' };
+      },
+    });
+    assert.equal(okTn, true);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].cmd, '/opt/homebrew/bin/terminal-notifier');
+    assert.deepEqual(calls[0].args, [
+      '-title', 'CC-PO Gatekeeper [acc3] (DOS/AnNhan)',
+      '-message', 'Waiting for popup answer.',
+      '-subtitle', 'Em An Workbench PO',
+      '-group', 'cc-po:DOS/AnNhan:bc808c96',
+      '-activate', 'local.antigravity.profiles.acc3',
+    ]);
+
+    // 2) When terminal-notifier is absent, falls back cleanly to osascript.
+    const fbCalls = [];
+    const okFb = sendMacNotification('CC-PO Gatekeeper [acc3] (DOS/AnNhan)', 'Waiting for popup.', {
+      existsSync: () => false,
+      subtitle: 'Em An Workbench PO',
+      execSync: (cmd, args) => {
+        fbCalls.push({ cmd, args });
+        return { status: 0, stdout: '', stderr: '' };
+      },
+    });
+    assert.equal(okFb, true);
+    assert.equal(fbCalls.length, 1);
+    assert.equal(fbCalls[0].cmd, 'osascript');
+    assert.match(fbCalls[0].args[1], /display notification "Waiting for popup\." with title "CC-PO Gatekeeper \[acc3\] \(DOS\/AnNhan\)" subtitle "Em An Workbench PO"/);
+
+    // 3) Docs check.
+    assert.match(read('README.md'), /### Upgrading to 2\.20\.2/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

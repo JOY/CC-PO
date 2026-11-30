@@ -1008,6 +1008,20 @@ Antigravity.
   and brainstorm 3–5 concrete next proposals via popup only when current sprint,
   future sprints, and `Backlog` are genuinely empty.
 
+### Upgrading to 2.20.2
+
+- **Clickable macOS Gatekeeper notifications targeting the exact Antigravity
+  profile app (`terminal-notifier` + `-activate <CFBundleIdentifier>`):**
+  `sendMacNotification()` in `agy-gatekeeper.mjs` now prefers
+  `terminal-notifier` (when installed, e.g. `brew install terminal-notifier`),
+  prefixes the notification title with `[<profile>]` (e.g. `CC-PO Gatekeeper
+  [acc3] (DOS/AnNhan)`), deduplicates per-PO alerts via `-group`, and passes
+  `-activate <CFBundleIdentifier>` resolved from the profile's `Antigravity
+  (<profile>).app/Contents/Info.plist` so clicking a notification brings the
+  exact Antigravity profile window to the front instead of opening Script
+  Editor / Finder. Automatically falls back to `osascript` when
+  `terminal-notifier` is not installed.
+
 ## License
 
 [MIT](LICENSE)
