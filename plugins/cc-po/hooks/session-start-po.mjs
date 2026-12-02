@@ -27,6 +27,12 @@ export function findPoConfig(startDir) {
   }
 }
 
+export function isAntigravitySessionPayload(payload) {
+  if (!payload || typeof payload !== 'object') return false;
+  return payload.hookEventName === 'SessionStart'
+    && (Array.isArray(payload.workspacePaths) || typeof payload.conversationId === 'string' || typeof payload.transcriptPath === 'string');
+}
+
 export function runHook(rawStdin, fallbackCwd = process.cwd()) {
   let payload = {};
   try {
@@ -34,17 +40,42 @@ export function runHook(rawStdin, fallbackCwd = process.cwd()) {
   } catch {
     payload = {};
   }
-  const cwd = typeof payload?.cwd === 'string' && payload.cwd.trim() ? payload.cwd : fallbackCwd;
-  const found = findPoConfig(cwd);
-  if (!found) return null;
+  const isAgy = isAntigravitySessionPayload(payload);
+  const candidates = [];
+  if (typeof payload?.cwd === 'string' && payload.cwd.trim()) candidates.push(payload.cwd.trim());
+  if (Array.isArray(payload?.workspacePaths)) {
+    for (const p of payload.workspacePaths) {
+      if (typeof p === 'string' && p.trim()) candidates.push(p.trim());
+    }
+  }
+  if (fallbackCwd) candidates.push(fallbackCwd);
+
+  let found = null;
+  for (const dir of candidates) {
+    found = findPoConfig(dir);
+    if (found) break;
+  }
+  if (!found) return isAgy ? {} : null;
 
   const source = payload?.source ? ` (${payload.source})` : '';
   const context = [
     `CC-PO session reminder${source}:`,
     `Read \`${found.relativePath}\` and your active \`*-po-checkin.md\` file first (GitHub remains the source of truth).`,
     'Keep the check-in file <= 6 KB (6144 bytes) by archiving finished items out of live state.',
-    'Keep `set_monitor` retry hygiene: fingerprint PR/head state, back off retries within budget, and fall back permanently to `status` on denial.',
+    'Follow Scrumban continuous pull (never idle waiting for next sprint; pull forward future sprints or refine Backlog when slots are free), Done = Prod verified (`handoff:` + `ready-for-prod` until Production is verified), and `set_monitor` retry hygiene.',
   ].join(' ');
+
+  if (isAgy) {
+    return {
+      injectSteps: [
+        {
+          systemMessage: {
+            systemMessage: context,
+          },
+        },
+      ],
+    };
+  }
 
   return {
     hookSpecificOutput: {

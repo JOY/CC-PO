@@ -25,6 +25,8 @@ import {
   WAKE_PROMPT_VERSION,
 } from '../plugins/cc-po/skills/product-owner/gatekeeper-core.mjs';
 import {
+  applyLiveConversationState,
+  createConversationServiceClient,
   defaultQueryOpenIssues,
   defaultQueryOpenPrs,
   evaluateGatekeeper,
@@ -53,6 +55,10 @@ import { adviseModels, classifyModelSpec } from '../plugins/cc-po/skills/product
 import { inspectScheduledGatekeepers, parseWatchdogApprovals } from '../plugins/cc-po/skills/product-owner/claude-gatekeeper-preflight.mjs';
 import { runHook as runPreStartHook } from '../plugins/cc-po/hooks/pre-start-session.mjs';
 import { runHook as runSessionStartHook } from '../plugins/cc-po/hooks/session-start-po.mjs';
+import { runHook as runClaudeStopFailureHook } from '../plugins/cc-po/hooks/claude-stop-failure.mjs';
+import { runHook as runClaudePreCompactHook } from '../plugins/cc-po/hooks/claude-pre-compact.mjs';
+import { runHook as runClaudeNotifyHook } from '../plugins/cc-po/hooks/claude-notify.mjs';
+import { evaluateCommandSafety, runHook as runAgyPreToolGuardHook } from '../plugins/cc-po/hooks/agy-pre-tool-guard.mjs';
 import {
   CHECKIN_CAP_BYTES,
   compactCheckInContent,
@@ -791,9 +797,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.20.3 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.20.3');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.20.3');
+test('the version is 2.21.0 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.21.0');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.21.0');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -4487,4 +4493,193 @@ test('2.20.3 per-line open issue queries and check-in tracked PR fallback for un
   assert.ok(evalRes.reasons.includes('pr-state-changed'));
   assert.deepEqual(evalRes.changedPrs.map((p) => p.number), [5845], 'must match unlabeled PR #5845 and ignore line:hrm PR #5846');
   assert.match(read('README.md'), /### Upgrading to 2\.20\.3/);
+});
+
+// 2.21.0: Cross-platform lifecycle hooks (Claude StopFailure/PreCompact/Notification + Antigravity SessionStart/PreToolUse)
+// and live ConversationService (GetConversation/ListConversations) runState in agy-gatekeeper.mjs.
+test('2.21.0 cross-platform hooks (StopFailure, PreCompact, Notification, Agy SessionStart, PreToolUse guard) and live ConversationService', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ccpo-2210-'));
+  try {
+    const repoDir = join(dir, 'sample-repo');
+    mkdirSync(join(repoDir, 'docs'), { recursive: true });
+    writeFileSync(join(repoDir, 'docs', 'product-owner-config.md'), '# PO config\n', 'utf8');
+    const nonPoDir = join(dir, 'other-dir');
+    mkdirSync(nonPoDir, { recursive: true });
+    const turnStatusDir = join(dir, 'turn-status');
+    mkdirSync(turnStatusDir, { recursive: true });
+
+    // 1) Claude StopFailure hook writes quota turn-status and evaluateClaudeGatekeeper picks it up.
+    const t0 = Date.parse('2026-12-02T12:00:00Z');
+    const claudeSid = 'claude-po-session-1';
+    runClaudeStopFailureHook(
+      JSON.stringify({ session_id: claudeSid, error: { code: 429, message: 'rate_limit exceeded' } }),
+      { turnStatusDir, nowMs: t0 + 1000 },
+    );
+    const claudeEval = evaluateClaudeGatekeeper({
+      repo: 'DOS/Ludy',
+      pos: [{ title: 'Platform PO', sessionId: claudeSid, label: 'line:platform' }],
+      sessions: [{ id: claudeSid, title: 'Platform PO', isRunning: false, lastActivityAt: new Date(t0).toISOString() }],
+      openPrs: [],
+      openIssues: [],
+      prevState: {},
+      config: { owner: 'JOY', heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
+      nowMs: t0 + 35 * 60_000, // 35m >= 30m quota-recovery-probe
+      turnStatusDir,
+      readTurnStatus: true,
+    });
+    assert.equal(claudeEval.wakeList.length, 1);
+    assert.ok(claudeEval.wakeList[0].reasons.includes('quota-recovery-probe'), 'StopFailure 429 must trigger quota-recovery-probe');
+
+    // 2) Claude PreCompact hook preserves Scrumban + Done=Prod inside CC-PO repo, null outside.
+    const pcIn = runClaudePreCompactHook(JSON.stringify({ cwd: repoDir }));
+    assert.equal(pcIn?.hookSpecificOutput?.hookEventName, 'PreCompact');
+    assert.match(pcIn.hookSpecificOutput.additionalContext, /Scrumban continuous pull/);
+    assert.match(pcIn.hookSpecificOutput.additionalContext, /Done = Prod verified/);
+    assert.equal(runClaudePreCompactHook(JSON.stringify({ cwd: nonPoDir })), null);
+
+    // 3) Claude Notification hook targets Claude Desktop via terminal-notifier and respects disable flag.
+    const tnCalls = [];
+    const nRes = runClaudeNotifyHook(
+      JSON.stringify({ cwd: repoDir, session_id: claudeSid, message: 'Waiting for owner popup' }),
+      {
+        platform: 'darwin',
+        notifierBin: '/opt/homebrew/bin/terminal-notifier',
+        existsSync: (p) => p === '/opt/homebrew/bin/terminal-notifier',
+        execSync: (cmd, args) => { tnCalls.push({ cmd, args }); return { status: 0 }; },
+      },
+    );
+    assert.equal(nRes.notified, true);
+    assert.equal(nRes.method, 'terminal-notifier');
+    assert.ok(tnCalls[0].args.includes('com.anthropic.claudefordesktop'));
+    const nDisabled = runClaudeNotifyHook(
+      JSON.stringify({ cwd: repoDir, message: 'hi' }),
+      { platform: 'darwin', env: { CC_PO_DISABLE_NOTIFICATIONS: '1' } },
+    );
+    assert.equal(nDisabled.notified, false);
+
+    // 4) Antigravity SessionStart returns injectSteps inside CC-PO repo and {} outside.
+    const agySs = runSessionStartHook(JSON.stringify({
+      hookEventName: 'SessionStart',
+      conversationId: '11111111-2222-3333-4444-555555555555',
+      workspacePaths: [repoDir],
+    }));
+    assert.ok(Array.isArray(agySs.injectSteps) && agySs.injectSteps.length === 1);
+    assert.match(agySs.injectSteps[0].systemMessage.systemMessage, /Scrumban continuous pull/);
+    assert.deepEqual(
+      runSessionStartHook(JSON.stringify({ hookEventName: 'SessionStart', conversationId: '11111111-2222-3333-4444-555555555555', workspacePaths: [nonPoDir] }), nonPoDir),
+      {},
+    );
+
+    // 5) Antigravity PreToolUse guard: blocks unguarded gh pr merge & local go test -race -count=5, allows safe commands & non-PO repos.
+    assert.equal(evaluateCommandSafety('gh pr merge 42 --repo DOS/Ludy --squash').decision, 'deny');
+    assert.equal(evaluateCommandSafety('gh pr merge 42 --repo DOS/Ludy --squash --match-head-commit abc123').decision, 'allow');
+    assert.equal(evaluateCommandSafety('gh pr merge --help').decision, 'allow');
+    assert.equal(evaluateCommandSafety('git commit -m "docs: mention gh pr merge without flag"').decision, 'allow');
+    assert.equal(evaluateCommandSafety('go test -race -count=5 ./service/agent').decision, 'deny');
+    assert.equal(evaluateCommandSafety('GOMAXPROCS=2 go test -p 2 -count=1 ./service/agent -run TestFoo').decision, 'allow');
+    assert.equal(
+      runAgyPreToolGuardHook(JSON.stringify({
+        hookEventName: 'PreToolUse',
+        cwd: repoDir,
+        toolCall: { name: 'run_command', args: { CommandLine: 'go test -race -count=5 ./...' } },
+      })).decision,
+      'deny',
+    );
+    assert.equal(
+      runAgyPreToolGuardHook(JSON.stringify({
+        hookEventName: 'PreToolUse',
+        cwd: nonPoDir,
+        toolCall: { name: 'run_command', args: { CommandLine: 'go test -race -count=5 ./...' } },
+      }), nonPoDir).decision,
+      'allow',
+    );
+
+    // 6) ConversationService client: loopback-only guard + live runState overrides stale transcript mtime in runGatekeeper.
+    assert.equal(createConversationServiceClient({ lsAddress: 'evil.example.com:80', csrfToken: 'tok' }), null);
+    const liveClient = createConversationServiceClient({
+      lsAddress: '127.0.0.1:54321',
+      csrfToken: 'secret-token',
+      execSync: (_cmd, args) => {
+        const url = args.find((a) => a.startsWith('http://'));
+        if (url.endsWith('/GetConversation')) {
+          return {
+            status: 0,
+            stdout: JSON.stringify({
+              id: 'aaaaaaaa-1111-2222-3333-444444444444',
+              state: { runState: 'RUN_STATE_RUNNING', updateTime: new Date(t0 + 600_000).toISOString() },
+              annotations: { title: 'Gateway PO', archived: false },
+            }),
+          };
+        }
+        return {
+          status: 0,
+          stdout: JSON.stringify({
+            conversations: [
+              {
+                id: 'bbbbbbbb-1111-2222-3333-444444444444',
+                state: { runState: 'RUN_STATE_RUNNING', updateTime: new Date(t0 + 600_000).toISOString() },
+                annotations: { title: '#999 worker', archived: false },
+              },
+            ],
+          }),
+        };
+      },
+    });
+    const liveConv = liveClient.getConversation('aaaaaaaa-1111-2222-3333-444444444444');
+    assert.equal(liveConv.runState, 'RUN_STATE_RUNNING');
+    const updatedInfo = applyLiveConversationState({ isRunning: false, lastStepMs: t0 }, liveConv);
+    assert.equal(updatedInfo.isRunning, true);
+    const idleInfo = applyLiveConversationState({ isRunning: true, lastStepMs: t0 }, { runState: 'RUN_STATE_IDLE', archived: false });
+    assert.equal(idleInfo.isRunning, false);
+    const children = liveClient.listChildConversations('aaaaaaaa-1111-2222-3333-444444444444');
+    assert.equal(children.length, 1);
+    assert.equal(children[0].id, 'bbbbbbbb-1111-2222-3333-444444444444');
+
+    // End-to-end runGatekeeper: stale transcript mtime (20m ago) but live RUN_STATE_RUNNING -> skipped: running!
+    const brainDir = join(dir, 'brain');
+    const execDataDir = join(dir, 'exec-data');
+    const lockDir = join(dir, 'locks');
+    const poId = 'aaaaaaaa-1111-2222-3333-444444444444';
+    mkdirSync(join(brainDir, poId, '.system_generated', 'logs'), { recursive: true });
+    mkdirSync(execDataDir, { recursive: true });
+    const trFile = join(brainDir, poId, '.system_generated', 'logs', 'transcript.jsonl');
+    writeFileSync(trFile, `${JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: new Date(t0).toISOString(), content: 'working' })}\n`, 'utf8');
+    utimesSync(trFile, new Date(t0), new Date(t0));
+    const cfgPath = join(dir, 'gk.json');
+    writeFileSync(cfgPath, JSON.stringify({
+      repo: 'DOS/DOS.AI',
+      owner: 'JOY',
+      brainDir,
+      heartbeatActiveMinutes: 180,
+      heartbeatIdleMinutes: 720,
+      pos: [{ title: 'Gateway PO', conversationId: poId, label: 'line:api-gateway' }],
+    }), 'utf8');
+
+    const gkRun = runGatekeeper(cfgPath, {
+      env: { ANTIGRAVITY_EXECUTABLE_DATA_DIR: execDataDir },
+      nowMs: t0 + 90 * 60_000,
+      turnStatusDir,
+      lockDir,
+      conversationClient: liveClient,
+      getRestartTimes: () => ({ bootTime: new Date(t0 - 3600_000).toISOString(), appStartTime: new Date(t0 - 3600_000).toISOString() }),
+      queryOpenPrs: () => [],
+      queryOpenIssues: () => [{ number: 1, state: 'OPEN', labels: [{ name: 'line:api-gateway' }], updatedAt: new Date(t0).toISOString(), comments: [] }],
+      sendMessage: () => { throw new Error('must not wake when live runState is RUN_STATE_RUNNING'); },
+    });
+    assert.equal(gkRun.actions[0].skipped, 'running');
+
+    // 7) Verify both hooks.json manifests parse cleanly and reference existing hook scripts.
+    const agyHooks = JSON.parse(read('plugins/cc-po/hooks.json'));
+    assert.ok(agyHooks['cc-po-session-start']?.SessionStart);
+    assert.ok(agyHooks['cc-po-pre-tool-guard']?.PreToolUse);
+    assert.ok(agyHooks['cc-po-checkin-cap']?.PostToolUse);
+    assert.ok(agyHooks['cc-po-turn-status']?.Stop);
+    const claudeHooks = JSON.parse(read('plugins/cc-po/hooks/hooks.json'));
+    assert.ok(claudeHooks.hooks.PreCompact);
+    assert.ok(claudeHooks.hooks.StopFailure);
+    assert.ok(claudeHooks.hooks.Notification);
+    assert.match(read('README.md'), /### Upgrading to 2\.21\.0/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

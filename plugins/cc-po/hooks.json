@@ -1,4 +1,27 @@
 {
+  "cc-po-session-start": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./hooks/session-start-po.mjs",
+        "timeout": 5
+      }
+    ]
+  },
+  "cc-po-pre-tool-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/agy-pre-tool-guard.mjs",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
   "cc-po-checkin-cap": {
     "PostToolUse": [
       {

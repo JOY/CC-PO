@@ -1,5 +1,5 @@
 {
-  "description": "CC-PO Product Owner advisory, session-start reminder, and check-in size-cap hooks for Claude Code",
+  "description": "CC-PO Product Owner advisory, session-start, pre-compact, check-in cap, stop-failure, and notification hooks for Claude Code",
   "hooks": {
     "PreToolUse": [
       {
@@ -25,6 +25,17 @@
         ]
       }
     ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/claude-pre-compact.mjs\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "^(Write|Edit|MultiEdit)$",
@@ -33,6 +44,28 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/post-checkin-cap.mjs\"",
             "timeout": 10
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/claude-stop-failure.mjs\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/claude-notify.mjs\"",
+            "timeout": 5
           }
         ]
       }
