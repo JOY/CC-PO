@@ -30,12 +30,14 @@ import { fileURLToPath } from 'node:url';
 import {
   acquirePoLock,
   checkProfileAffinity,
+  collectUniquePoLabels,
   computeBackoffMs,
   DEFAULT_DEBOUNCE_MS,
   DEFAULT_LOCK_TTL_MS,
   DEFAULT_STALE_RUNNING_MS,
   evaluateSignals,
   expandHome,
+  extractTrackedPrNumbers,
   inferProfileName,
   isMultiSignalMode,
   isPausedCheckIn,
@@ -778,21 +780,59 @@ export function defaultQueryOpenPrs(repo, execSync = spawnSync) {
   return JSON.parse(res.stdout || '[]');
 }
 
-export function defaultQueryOpenIssues(repo, execSync = spawnSync) {
+export function defaultQueryOpenIssues(repo, execSync = spawnSync, labels = []) {
   if (!REPO_RE.test(repo)) throw new Error('invalid repo name');
-  const runIssueList = (limit, fields) => execSync(
-    'gh',
-    ['issue', 'list', `--repo=${repo}`, '--state', 'open', '--limit', String(limit), '--json', fields],
-    { encoding: 'utf8', shell: false, timeout: 25_000 },
-  );
-  let res = runIssueList(50, 'number,state,labels,updatedAt,comments');
-  if (res.status !== 0) {
-    res = runIssueList(100, 'number,state,labels,updatedAt');
+  const runIssueList = (limit, fields, label = '') => {
+    const args = ['issue', 'list', `--repo=${repo}`, '--state', 'open'];
+    if (label) args.push('--label', label);
+    args.push('--limit', String(limit), '--json', fields);
+    return execSync('gh', args, { encoding: 'utf8', shell: false, timeout: 25_000 });
+  };
+  const fetchOne = (limitFull, limitFallback, label = '') => {
+    let res = runIssueList(limitFull, 'number,state,labels,updatedAt,comments', label);
+    if (res.status !== 0) {
+      res = runIssueList(limitFallback, 'number,state,labels,updatedAt', label);
+    }
+    if (res.status !== 0) {
+      throw new Error((res.stderr || res.error?.message || 'gh issue list failed').trim().split(/\r?\n/)[0]);
+    }
+    return JSON.parse(res.stdout || '[]');
+  };
+
+  const uniqueLabels = Array.isArray(labels)
+    ? [...new Set(labels.map((l) => (typeof l === 'string' ? l.trim() : '')).filter(Boolean))]
+    : [];
+  if (uniqueLabels.length === 0) {
+    return fetchOne(50, 100);
   }
-  if (res.status !== 0) {
-    throw new Error((res.stderr || res.error?.message || 'gh issue list failed').trim().split(/\r?\n/)[0]);
+
+  // Per-line queries prevent one busy line from starving other lines out of a repo-wide --limit 50 window.
+  const byNumber = new Map();
+  let anySucceeded = false;
+  let lastError = null;
+  for (const lbl of uniqueLabels) {
+    try {
+      for (const issue of fetchOne(30, 50, lbl)) {
+        if (Number.isInteger(issue?.number)) byNumber.set(issue.number, issue);
+      }
+      anySucceeded = true;
+    } catch (err) {
+      lastError = err;
+    }
   }
-  return JSON.parse(res.stdout || '[]');
+  // Small general pass captures recently opened untriaged issues with no line:* label.
+  try {
+    for (const issue of fetchOne(20, 30, '')) {
+      if (Number.isInteger(issue?.number) && !byNumber.has(issue.number)) {
+        byNumber.set(issue.number, issue);
+      }
+    }
+    anySucceeded = true;
+  } catch (err) {
+    lastError = err;
+  }
+  if (!anySucceeded && lastError) throw lastError;
+  return [...byNumber.values()];
 }
 
 const DEFAULT_SEND_TIMEOUT_MS = 60_000;
@@ -1031,6 +1071,7 @@ export function runGatekeeper(configPath, deps = {}) {
       const poInfo = selectPoInspection(brainDir, po, checkInText, nowMs, inspectOpts);
       if (poInfo) {
         poInfo.isPaused = Boolean(po.paused || isPausedCheckIn(checkInText));
+        poInfo.trackedPrNumbers = extractTrackedPrNumbers(checkInText);
         excludedPoIds.add(poInfo.conversationId);
       }
       rawEntries.push({ po, title, checkInText, poInfo });
@@ -1086,7 +1127,10 @@ export function runGatekeeper(configPath, deps = {}) {
     const shouldQueryIssues = Boolean(deps.queryOpenIssues) || (!deps.queryOpenPrs && isMultiSignalMode(config, { legacyMode: deps.legacyMode }));
     if (shouldQueryIssues) {
       try {
-        openIssues = (deps.queryOpenIssues ?? defaultQueryOpenIssues)(config.repo);
+        const allPoLabels = collectUniquePoLabels(config.pos);
+        openIssues = deps.queryOpenIssues
+          ? deps.queryOpenIssues(config.repo, allPoLabels)
+          : defaultQueryOpenIssues(config.repo, spawnSync, allPoLabels);
       } catch (err) {
         process.stderr.write(`gatekeeper gh issue list error: ${err.message}\n`);
       }

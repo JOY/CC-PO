@@ -1022,6 +1022,22 @@ Antigravity.
   Editor / Finder. Automatically falls back to `osascript` when
   `terminal-notifier` is not installed.
 
+### Upgrading to 2.20.3
+
+- **Per-line `gh issue list` queries (eliminates multi-line `--limit 50`
+  starvation):** Both `agy-gatekeeper.mjs` and `claude-gatekeeper-eval.mjs` now
+  query open issues per configured `line:*` label (`--label <lbl> --limit 30`,
+  plus a 20-issue general pass for untriaged issues, deduplicated by number) so
+  a single busy line creating dozens of issues can no longer push sibling POs
+  out of the 50-issue window into false 12-hour `idle` sleep.
+- **Check-in PR tracking fallback for unlabeled PRs (e.g. `shared-core`-only
+  PRs):** `extractTrackedPrNumbers()` in `gatekeeper-core.mjs` extracts active
+  `PR #<n>` / `/pull/<n>` references from each PO's check-in file (skipping
+  completed/retired sections and `Never touch` / `peer PR` / `MERGED` lines).
+  When an open PR carries no `line:*` label yet matches a PR tracked in a PO's
+  check-in file, the gatekeeper still evaluates it as owned by that PO and
+  wakes the PO promptly on `CLEAN`, `APPROVED`, CI, or comment changes.
+
 ## License
 
 [MIT](LICENSE)

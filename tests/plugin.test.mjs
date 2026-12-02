@@ -14,9 +14,11 @@ import {
   buildPrFingerprint,
   checkProfileAffinity,
   classifyIssueComment,
+  collectUniquePoLabels,
   computeBackoffMs,
   evaluateSignals,
   extractIssueLabelsFromFingerprint,
+  extractTrackedPrNumbers,
   isMultiSignalMode,
   isPausedCheckIn,
   releasePoLock,
@@ -789,9 +791,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.20.2 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.20.2');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.20.2');
+test('the version is 2.20.3 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.20.3');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.20.3');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -4381,4 +4383,108 @@ test('2.20.2 macOS Gatekeeper notifications use terminal-notifier with profile b
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// 2.20.3: per-line gh issue list queries (no repo-wide --limit 50 starvation) and check-in PR fallback for unlabeled PRs.
+test('2.20.3 per-line open issue queries and check-in tracked PR fallback for unlabeled PRs', () => {
+  // 1) collectUniquePoLabels deduplicates labels across single-label and multi-label POs.
+  assert.deepEqual(
+    collectUniquePoLabels([
+      { label: 'line:accounting' },
+      { labels: ['line:hrm', 'line:accounting'] },
+      { label: 'none' },
+    ]),
+    ['line:accounting', 'line:hrm'],
+  );
+
+  // 2) defaultQueryOpenIssues & queryClaudeOpenIssues query per label + general untriaged pass and dedupe by number.
+  const seenCalls = [];
+  const fakeGh = (cmd, args) => {
+    seenCalls.push(args);
+    const labelIdx = args.indexOf('--label');
+    const lbl = labelIdx !== -1 ? args[labelIdx + 1] : '';
+    if (lbl === 'line:accounting') {
+      return { status: 0, stdout: JSON.stringify([{ number: 5160, state: 'OPEN', labels: [{ name: 'line:accounting' }] }]), stderr: '' };
+    }
+    if (lbl === 'line:hrm') {
+      return { status: 0, stdout: JSON.stringify([{ number: 5216, state: 'OPEN', labels: [{ name: 'line:hrm' }] }]), stderr: '' };
+    }
+    return {
+      status: 0,
+      stdout: JSON.stringify([
+        { number: 5160, state: 'OPEN', labels: [{ name: 'line:accounting' }] }, // duplicate
+        { number: 5900, state: 'OPEN', labels: [] }, // untriaged
+      ]),
+      stderr: '',
+    };
+  };
+  const agyIssues = defaultQueryOpenIssues('DOS/Ludy', fakeGh, ['line:accounting', 'line:hrm']);
+  assert.deepEqual(agyIssues.map((i) => i.number).sort((a, b) => a - b), [5160, 5216, 5900]);
+  assert.equal(seenCalls.length, 3, '2 label queries + 1 untriaged pass');
+  assert.ok(seenCalls[0].includes('--label') && seenCalls[0].includes('line:accounting'));
+  assert.ok(seenCalls[1].includes('--label') && seenCalls[1].includes('line:hrm'));
+  assert.ok(!seenCalls[2].includes('--label'));
+
+  const claudeIssues = queryClaudeOpenIssues('DOS/Ludy', fakeGh, ['line:accounting', 'line:hrm']);
+  assert.deepEqual(claudeIssues.map((i) => i.number).sort((a, b) => a - b), [5160, 5216, 5900]);
+
+  // 3) extractTrackedPrNumbers extracts active PRs while ignoring peer PRs, merged lines, and completed/retired sections.
+  const checkIn = [
+    '# DOS/Ludy Accounting PO Check-in',
+    '- Never touch peer PR #5579 (`#5550`).',
+    '## Active Wave 34',
+    '- PR #5845 waiting on Platform PO `shared-core` review (https://github.com/DOS/Ludy/pull/5846).',
+    '- PR #5700 already MERGED to dev.',
+    '## Completed Wave 33',
+    '- PR #5767 finished.',
+    '## Retired',
+    '- PR #5001 old.',
+  ].join('\n');
+  assert.deepEqual(extractTrackedPrNumbers(checkIn).sort((a, b) => a - b), [5845, 5846]);
+
+  // 4) evaluateSignals wakes PO for an open PR carrying only `shared-core` (no line:*) when tracked in check-in,
+  //    but NEVER claims a PR carrying another PO's line:* label even if mentioned.
+  const t0 = Date.parse('2026-12-02T06:00:00Z');
+  const sharedCorePr = {
+    number: 5845,
+    labels: [{ name: 'shared-core' }],
+    mergeStateStatus: 'CLEAN',
+    reviewDecision: 'APPROVED',
+    headRefOid: 'f34e8b812',
+    updatedAt: '2026-12-02T06:29:26Z',
+    statusCheckRollup: [],
+    comments: [],
+  };
+  const otherLinePr = {
+    number: 5846,
+    labels: [{ name: 'line:hrm' }],
+    mergeStateStatus: 'CLEAN',
+    reviewDecision: 'APPROVED',
+    headRefOid: 'abcdef123',
+    updatedAt: '2026-12-02T06:29:26Z',
+    statusCheckRollup: [],
+    comments: [],
+  };
+  const evalRes = evaluateSignals({
+    po: { title: 'Accounting PO', label: 'line:accounting' },
+    session: {
+      conversationId: 'e0032bcf-9633-46b3-8c30-3cd16b156ce2',
+      lastPlannerMs: t0,
+      lastActivityMs: t0,
+      isRunning: false,
+      consecutiveUnansweredWakes: 0,
+      trackedPrNumbers: [5845, 5846],
+    },
+    subSessions: [],
+    openPrs: [sharedCorePr, otherLinePr],
+    openIssues: [],
+    prevPoState: { prFingerprints: {}, issueFingerprints: {} },
+    config: { heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720, multiSignal: true },
+    nowMs: t0 + 40 * 60_000,
+    multiSignal: true,
+  });
+  assert.equal(evalRes.shouldWake, true);
+  assert.ok(evalRes.reasons.includes('pr-state-changed'));
+  assert.deepEqual(evalRes.changedPrs.map((p) => p.number), [5845], 'must match unlabeled PR #5845 and ignore line:hrm PR #5846');
+  assert.match(read('README.md'), /### Upgrading to 2\.20\.3/);
 });
