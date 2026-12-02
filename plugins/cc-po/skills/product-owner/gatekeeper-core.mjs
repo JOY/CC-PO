@@ -98,6 +98,37 @@ export function isPausedCheckIn(text) {
   return typeof text === 'string' && PAUSED_CHECKIN_RE.test(text);
 }
 
+export function collectUniquePoLabels(pos) {
+  const seen = new Set();
+  for (const po of pos ?? []) {
+    for (const lbl of normalizePoLabels(po)) seen.add(lbl);
+  }
+  return [...seen];
+}
+
+const INACTIVE_CHECKIN_SECTION_RE = /^#{1,4}\s*(?:retired|archived|recently\s+closed|completed|done|shipped|closed|historical)\b/i;
+const IGNORED_PR_LINE_RE = /\b(?:MERGED|CLOSED|ARCHIVED|Never\s+touch|peer\s+PR)\b/i;
+
+export function extractTrackedPrNumbers(checkInText) {
+  if (typeof checkInText !== 'string' || !checkInText) return [];
+  const nums = new Set();
+  let inInactiveSection = false;
+  for (const rawLine of checkInText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (/^#{1,4}\s+/.test(line)) {
+      inInactiveSection = INACTIVE_CHECKIN_SECTION_RE.test(line);
+      continue;
+    }
+    if (inInactiveSection || !line) continue;
+    if (IGNORED_PR_LINE_RE.test(line)) continue;
+    for (const m of line.matchAll(/(?:\bPR\s*#|\/pull\/)(\d+)\b/gi)) {
+      const n = Number(m[1]);
+      if (Number.isInteger(n) && n > 0) nums.add(n);
+    }
+  }
+  return [...nums];
+}
+
 function positiveInt(value, fallback) {
   const n = Number(value);
   return Number.isInteger(n) && n > 0 ? n : fallback;
@@ -689,6 +720,12 @@ export function evaluateSignals({
   }
 
   const poLabels = normalizePoLabels(po);
+  const trackedPrSet = new Set(
+    [
+      ...(Array.isArray(po?.trackedPrNumbers) ? po.trackedPrNumbers : []),
+      ...(Array.isArray(session?.trackedPrNumbers) ? session.trackedPrNumbers : []),
+    ].filter((n) => Number.isInteger(n) && n > 0),
+  );
   const validOpenPrs = Array.isArray(openPrs)
     ? openPrs.filter((pr) => Number.isInteger(pr?.number) && pr.number > 0)
     : null;
@@ -699,7 +736,11 @@ export function evaluateSignals({
   if (validOpenPrs !== null) {
     ownPrs = validOpenPrs.filter((pr) => {
       const names = normalizeLabelNames(pr.labels);
-      return poLabels.some((lbl) => names.includes(lbl));
+      if (poLabels.some((lbl) => names.includes(lbl))) return true;
+      // Fallback: an open PR with no line:* label (e.g. only `shared-core`) that is explicitly
+      // tracked in this PO's active check-in file still belongs to this PO for wake evaluation.
+      const hasAnyLineLabel = names.some((l) => LINE_LABEL_RE.test(l));
+      return !hasAnyLineLabel && trackedPrSet.has(pr.number);
     });
     readyPrs = ownPrs.filter((pr) => pr.mergeStateStatus === 'CLEAN' || pr.mergeStateStatus === 'UNSTABLE');
     for (const pr of ownPrs) {

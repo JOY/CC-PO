@@ -9,16 +9,19 @@
 //     [--state-file <path> [--commit-state]] \
 //     [--heartbeat-active 180] [--heartbeat-idle 720] [--owner <name>] [--language <lang>] [--json]
 import { spawnSync } from 'node:child_process';
-import { readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir, uptime } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import {
+  collectUniquePoLabels,
   DEFAULT_HEARTBEAT_ACTIVE_MINUTES,
   DEFAULT_HEARTBEAT_IDLE_MINUTES,
   DEFAULT_SUB_SESSIONS_NORMAL,
   DEFAULT_SUBAGENT_STALL_MINUTES,
   evaluateSignals,
   expandHome,
+  extractTrackedPrNumbers,
+  isPausedCheckIn,
   parseTimeMs,
   readJsonState,
   writeJsonStateAtomic,
@@ -128,21 +131,57 @@ export function queryClaudeOpenPrs(repo, execSync = spawnSync) {
   return JSON.parse(res.stdout || '[]');
 }
 
-export function queryClaudeOpenIssues(repo, execSync = spawnSync) {
+export function queryClaudeOpenIssues(repo, execSync = spawnSync, labels = []) {
   if (!REPO_RE.test(repo)) throw new Error('invalid repo name');
-  const runIssueList = (limit, fields) => execSync(
-    'gh',
-    ['issue', 'list', `--repo=${repo}`, '--state', 'open', '--limit', String(limit), '--json', fields],
-    { encoding: 'utf8', shell: false, timeout: 25_000 },
-  );
-  let res = runIssueList(50, 'number,state,labels,updatedAt,comments');
-  if (res.status !== 0) {
-    res = runIssueList(100, 'number,state,labels,updatedAt');
+  const runIssueList = (limit, fields, label = '') => {
+    const args = ['issue', 'list', `--repo=${repo}`, '--state', 'open'];
+    if (label) args.push('--label', label);
+    args.push('--limit', String(limit), '--json', fields);
+    return execSync('gh', args, { encoding: 'utf8', shell: false, timeout: 25_000 });
+  };
+  const fetchOne = (limitFull, limitFallback, label = '') => {
+    let res = runIssueList(limitFull, 'number,state,labels,updatedAt,comments', label);
+    if (res.status !== 0) {
+      res = runIssueList(limitFallback, 'number,state,labels,updatedAt', label);
+    }
+    if (res.status !== 0) {
+      throw new Error((res.stderr || res.error?.message || 'gh issue list failed').trim().split(/\r?\n/)[0]);
+    }
+    return JSON.parse(res.stdout || '[]');
+  };
+
+  const uniqueLabels = Array.isArray(labels)
+    ? [...new Set(labels.map((l) => (typeof l === 'string' ? l.trim() : '')).filter(Boolean))]
+    : [];
+  if (uniqueLabels.length === 0) {
+    return fetchOne(50, 100);
   }
-  if (res.status !== 0) {
-    throw new Error((res.stderr || res.error?.message || 'gh issue list failed').trim().split(/\r?\n/)[0]);
+
+  const byNumber = new Map();
+  let anySucceeded = false;
+  let lastError = null;
+  for (const lbl of uniqueLabels) {
+    try {
+      for (const issue of fetchOne(30, 50, lbl)) {
+        if (Number.isInteger(issue?.number)) byNumber.set(issue.number, issue);
+      }
+      anySucceeded = true;
+    } catch (err) {
+      lastError = err;
+    }
   }
-  return JSON.parse(res.stdout || '[]');
+  try {
+    for (const issue of fetchOne(20, 30, '')) {
+      if (Number.isInteger(issue?.number) && !byNumber.has(issue.number)) {
+        byNumber.set(issue.number, issue);
+      }
+    }
+    anySucceeded = true;
+  } catch (err) {
+    lastError = err;
+  }
+  if (!anySucceeded && lastError) throw lastError;
+  return [...byNumber.values()];
 }
 
 function normalizeSessionRecord(raw) {
@@ -493,11 +532,30 @@ export function runClaudeGatekeeperEval(opts, deps = {}) {
     process.stderr.write(`claude-gatekeeper-eval gh pr list error: ${err.message}\n`);
   }
 
+  const enrichedPos = pos.map((po) => {
+    if (!po || typeof po !== 'object' || !po.checkInFile) return po;
+    const p = expandHome(po.checkInFile, home);
+    if (!p || !existsSync(p)) return po;
+    try {
+      const text = readFileSync(p, 'utf8');
+      return {
+        ...po,
+        paused: Boolean(po.paused || isPausedCheckIn(text)),
+        trackedPrNumbers: po.trackedPrNumbers ?? extractTrackedPrNumbers(text),
+      };
+    } catch {
+      return po;
+    }
+  });
+
   let openIssues = null;
   const shouldQueryIssues = Boolean(deps.queryOpenIssues) || !deps.queryOpenPrs;
   if (shouldQueryIssues) {
     try {
-      openIssues = (deps.queryOpenIssues ?? queryClaudeOpenIssues)(opts.repo);
+      const allPoLabels = collectUniquePoLabels(enrichedPos);
+      openIssues = deps.queryOpenIssues
+        ? deps.queryOpenIssues(opts.repo, allPoLabels)
+        : queryClaudeOpenIssues(opts.repo, spawnSync, allPoLabels);
     } catch (err) {
       process.stderr.write(`claude-gatekeeper-eval gh issue list error: ${err.message}\n`);
     }
@@ -505,7 +563,7 @@ export function runClaudeGatekeeperEval(opts, deps = {}) {
 
   const result = evaluateClaudeGatekeeper({
     repo: opts.repo,
-    pos,
+    pos: enrichedPos,
     sessions,
     restartTimes,
     openPrs,
