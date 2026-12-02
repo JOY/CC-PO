@@ -935,6 +935,99 @@ export function sendMacNotification(title, message, optionsOrExecSync = spawnSyn
   }
 }
 
+const LOOPBACK_LS_ADDRESS_RE = /^(?:127\.0\.0\.1|localhost|\[::1\]):\d{1,5}$/i;
+const LIVE_RUNNING_STATES = new Set(['RUN_STATE_RUNNING', 'RUN_STATE_CANCELLING']);
+
+function normalizeLiveConversation(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const conv = raw.conversation && typeof raw.conversation === 'object' ? raw.conversation : raw;
+  const id = typeof conv.id === 'string' && UUID_RE.test(conv.id.trim()) ? conv.id.trim().toLowerCase() : '';
+  if (!id) return null;
+  const runState = typeof conv?.state?.runState === 'string' ? conv.state.runState.trim().toUpperCase() : '';
+  const updateTime = typeof conv?.state?.updateTime === 'string' ? conv.state.updateTime.trim() : '';
+  const updateMs = parseTimeMs(updateTime);
+  const archived = Boolean(conv?.annotations?.archived);
+  const title = typeof conv?.annotations?.title === 'string' && conv.annotations.title.trim()
+    ? conv.annotations.title.trim()
+    : (typeof conv?.state?.summary === 'string' ? conv.state.summary.trim().slice(0, 80) : '');
+  const parentConversationId = typeof conv?.metadata?.parentConversationId === 'string'
+    ? conv.metadata.parentConversationId.trim().toLowerCase()
+    : '';
+  return { id, runState, updateTime, updateMs, archived, title, parentConversationId };
+}
+
+export function createConversationServiceClient({
+  lsAddress = '',
+  csrfToken = '',
+  execSync = spawnSync,
+  timeoutSeconds = 3,
+} = {}) {
+  const addr = typeof lsAddress === 'string' ? lsAddress.trim() : '';
+  const token = typeof csrfToken === 'string' ? csrfToken.trim() : '';
+  if (!addr || !token || !LOOPBACK_LS_ADDRESS_RE.test(addr)) return null;
+
+  const callMethod = (method, bodyObj) => {
+    try {
+      const res = execSync(
+        'curl',
+        [
+          '-fsS',
+          '--max-time',
+          String(timeoutSeconds),
+          '-X',
+          'POST',
+          `http://${addr}/product.v1.ConversationService/${method}`,
+          '-H',
+          'Content-Type: application/json',
+          '-H',
+          'Connect-Protocol-Version: 1',
+          '-H',
+          `x-antigravity-csrf-token: ${token}`,
+          '-d',
+          JSON.stringify(bodyObj),
+        ],
+        { encoding: 'utf8', shell: false, timeout: (timeoutSeconds + 2) * 1000 },
+      );
+      if (res.status !== 0 || !res.stdout) return null;
+      return JSON.parse(res.stdout);
+    } catch {
+      return null;
+    }
+  };
+
+  return {
+    getConversation(conversationId) {
+      if (typeof conversationId !== 'string' || !UUID_RE.test(conversationId.trim())) return null;
+      const data = callMethod('GetConversation', { conversationId: conversationId.trim().toLowerCase() });
+      return normalizeLiveConversation(data);
+    },
+    listChildConversations(parentConversationId, pageSize = 20) {
+      if (typeof parentConversationId !== 'string' || !UUID_RE.test(parentConversationId.trim())) return null;
+      const data = callMethod('ListConversations', {
+        parentConversationId: parentConversationId.trim().toLowerCase(),
+        pageSize,
+        includeArchived: false,
+      });
+      if (!data || !Array.isArray(data.conversations)) return null;
+      return data.conversations.map(normalizeLiveConversation).filter(Boolean);
+    },
+  };
+}
+
+export function applyLiveConversationState(info, live) {
+  if (!info || !live) return info;
+  const updated = { ...info, liveRunState: live.runState || null, archived: Boolean(live.archived) };
+  if (LIVE_RUNNING_STATES.has(live.runState)) {
+    updated.isRunning = true;
+  } else if (live.runState === 'RUN_STATE_IDLE') {
+    updated.isRunning = false;
+  }
+  if (typeof live.updateMs === 'number' && live.updateMs > (updated.lastStepMs ?? 0)) {
+    updated.lastStepMs = live.updateMs;
+  }
+  return updated;
+}
+
 function selectPoInspection(brainDir, po, checkInText, nowMs, inspectOpts) {
   const candidates = [];
   const headerId = resolvePoConversationId({ conversationId: '' }, checkInText);
@@ -1058,6 +1151,13 @@ export function runGatekeeper(configPath, deps = {}) {
       readTurnStatus: deps.readTurnStatus,
     };
 
+    const convClient = deps.conversationClient !== undefined
+      ? deps.conversationClient
+      : createConversationServiceClient({
+        lsAddress: env?.ANTIGRAVITY_LS_ADDRESS,
+        csrfToken: env?.ANTIGRAVITY_CSRF_TOKEN,
+      });
+
     const excludedPoIds = new Set();
     const rawEntries = [];
     for (const po of config.pos ?? []) {
@@ -1068,8 +1168,12 @@ export function runGatekeeper(configPath, deps = {}) {
       }
       const checkInPath = po.checkInFile ? expandHome(po.checkInFile, home) : '';
       const checkInText = checkInPath && existsSync(checkInPath) ? readFileSync(checkInPath, 'utf8') : '';
-      const poInfo = selectPoInspection(brainDir, po, checkInText, nowMs, inspectOpts);
+      let poInfo = selectPoInspection(brainDir, po, checkInText, nowMs, inspectOpts);
       if (poInfo) {
+        if (convClient) {
+          const livePo = convClient.getConversation(poInfo.conversationId);
+          if (livePo) poInfo = applyLiveConversationState(poInfo, livePo);
+        }
         poInfo.isPaused = Boolean(po.paused || isPausedCheckIn(checkInText));
         poInfo.trackedPrNumbers = extractTrackedPrNumbers(checkInText);
         excludedPoIds.add(poInfo.conversationId);
@@ -1088,22 +1192,62 @@ export function runGatekeeper(configPath, deps = {}) {
         }
       }
 
+      const liveChildrenById = new Map();
+      if (convClient) {
+        const liveChildren = convClient.listChildConversations(poInfo.conversationId, 25);
+        if (Array.isArray(liveChildren)) {
+          for (const child of liveChildren) {
+            if (!excludedPoIds.has(child.id) && !child.archived) {
+              liveChildrenById.set(child.id, child);
+            }
+          }
+        }
+      }
+
       const subMap = new Map();
       for (const spawned of poInfo.spawnedSubagents) {
         if (excludedPoIds.has(spawned.conversationId)) continue;
-        const subInfo = inspectConversation(brainDir, spawned.conversationId, nowMs, inspectOpts);
+        let subInfo = inspectConversation(brainDir, spawned.conversationId, nowMs, inspectOpts);
         if (!subInfo) continue;
+        const liveSub = liveChildrenById.get(spawned.conversationId) || null;
+        if (liveSub) subInfo = applyLiveConversationState(subInfo, liveSub);
         const inCheckIn = activeIds.has(spawned.conversationId)
           || [...activeIds].some((id) => id.startsWith(spawned.conversationId.slice(0, 8)));
         const newerThanPo = subInfo.lastActivityMs > poInfo.lastActivityMs;
-        if (inCheckIn || newerThanPo) {
+        if (inCheckIn || newerThanPo || Boolean(liveSub && LIVE_RUNNING_STATES.has(liveSub.runState))) {
           subMap.set(spawned.conversationId, { ...subInfo, role: spawned.role });
         }
       }
       for (const activeId of activeIds) {
         if (subMap.has(activeId)) continue;
-        const subInfo = inspectConversation(brainDir, activeId, nowMs, inspectOpts);
-        if (subInfo) subMap.set(activeId, { ...subInfo, role: `session ${activeId.slice(0, 8)}` });
+        let subInfo = inspectConversation(brainDir, activeId, nowMs, inspectOpts);
+        if (!subInfo) continue;
+        const liveSub = liveChildrenById.get(activeId) || (convClient ? convClient.getConversation(activeId) : null);
+        if (liveSub?.archived) continue;
+        if (liveSub) subInfo = applyLiveConversationState(subInfo, liveSub);
+        subMap.set(activeId, { ...subInfo, role: liveSub?.title || `session ${activeId.slice(0, 8)}` });
+      }
+      for (const [childId, liveChild] of liveChildrenById.entries()) {
+        if (subMap.has(childId)) continue;
+        const isLiveRunning = LIVE_RUNNING_STATES.has(liveChild.runState);
+        const updatedAfterPo = typeof liveChild.updateMs === 'number' && liveChild.updateMs > poInfo.lastActivityMs;
+        if (!isLiveRunning && !updatedAfterPo) continue;
+        let subInfo = inspectConversation(brainDir, childId, nowMs, inspectOpts);
+        if (subInfo) {
+          subInfo = applyLiveConversationState(subInfo, liveChild);
+        } else {
+          subInfo = {
+            conversationId: childId,
+            lastActivityMs: liveChild.updateMs ?? nowMs,
+            lastPlannerMs: liveChild.updateMs ?? nowMs,
+            isRunning: isLiveRunning,
+            liveRunState: liveChild.runState,
+            hasError: false,
+            waitingForUser: false,
+            sentMessageToPoAfterLastTurn: false,
+          };
+        }
+        subMap.set(childId, { ...subInfo, role: liveChild.title || `session ${childId.slice(0, 8)}` });
       }
 
       poInspections.set(title, { po: poInfo, subSessions: [...subMap.values()] });

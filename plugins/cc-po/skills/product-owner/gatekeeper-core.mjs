@@ -496,6 +496,13 @@ export function writeJsonStateAtomic(statePath, data) {
 
 export function isSessionLiveRunning(session, latestRestartMs, nowMs, staleRunningMs = DEFAULT_STALE_RUNNING_MS) {
   if (!session) return false;
+  // Authoritative live runState from Antigravity ConversationService overrides mtime/transcript heuristics.
+  if (session.liveRunState === 'RUN_STATE_RUNNING' || session.liveRunState === 'RUN_STATE_CANCELLING') {
+    return true;
+  }
+  if (session.liveRunState === 'RUN_STATE_IDLE') {
+    return false;
+  }
   const stepMs = typeof session.lastStepMs === 'number' ? session.lastStepMs : session.lastActivityMs;
   const mtimeMs = typeof session.mtimeMs === 'number' ? session.mtimeMs : stepMs;
   const latestTouchMs = Math.max(stepMs ?? 0, mtimeMs ?? 0);

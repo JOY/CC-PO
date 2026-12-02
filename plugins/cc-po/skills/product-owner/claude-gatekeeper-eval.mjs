@@ -11,6 +11,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir, uptime } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   collectUniquePoLabels,
@@ -301,6 +302,25 @@ function buildClaudeWakeMessage({ po, config, evalResult, restartTimes, nowIso }
   return message;
 }
 
+function readClaudeTurnStatus(sessionId, { turnStatusDir = '', env = process.env, home = homedir() } = {}) {
+  if (typeof sessionId !== 'string' || !sessionId.trim()) return null;
+  const safeId = sessionId.trim().toLowerCase();
+  if (!/^[a-z0-9._-]{1,128}$/.test(safeId) || safeId === '.' || safeId === '..') return null;
+  const dir = turnStatusDir
+    || (typeof env?.CC_PO_TURN_STATUS_DIR === 'string' && env.CC_PO_TURN_STATUS_DIR.trim())
+    || join(home, '.claude', 'po-state', 'turn-status');
+  const filePath = join(expandHome(dir, home), `${safeId}.json`);
+  if (!existsSync(filePath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+    const status = String(parsed?.status ?? '').toLowerCase();
+    if (!['ok', 'error', 'quota'].includes(status)) return null;
+    return { status, updatedAtMs: parseTimeMs(parsed?.updatedAt) };
+  } catch {
+    return null;
+  }
+}
+
 export function evaluateClaudeGatekeeper({
   repo,
   pos = [],
@@ -311,6 +331,10 @@ export function evaluateClaudeGatekeeper({
   prevState = null,
   config = {},
   nowMs = Date.now(),
+  turnStatusDir = '',
+  env = process.env,
+  home = homedir(),
+  readTurnStatus = false,
 } = {}) {
   const nowIso = new Date(nowMs).toISOString().replace(/\.\d{3}Z$/, 'Z');
   const prevPoStates = prevState?.poStates && typeof prevState.poStates === 'object' ? prevState.poStates : {};
@@ -394,6 +418,17 @@ export function evaluateClaudeGatekeeper({
         consecutiveUnansweredWakes: po.consecutiveUnansweredWakes ?? 0,
         lastTurnStatus: po.lastTurnStatus ?? null,
       });
+    }
+
+    if (readTurnStatus && matchedSession.id && !matchedSession.lastTurnStatus) {
+      const ts = readClaudeTurnStatus(matchedSession.id, { turnStatusDir, env, home });
+      if (ts && (ts.updatedAtMs === null || (ts.updatedAtMs + 60_000) >= (matchedSession.lastPlannerMs || 0))) {
+        matchedSession = {
+          ...matchedSession,
+          lastTurnStatus: ts.status,
+          hasError: matchedSession.hasError || ts.status === 'error' || ts.status === 'quota',
+        };
+      }
     }
 
     const stateKey = matchedSession.id || title;
@@ -578,6 +613,10 @@ export function runClaudeGatekeeperEval(opts, deps = {}) {
       subSessionsNormal: opts.subSessionsNormal ?? DEFAULT_SUB_SESSIONS_NORMAL,
     },
     nowMs,
+    turnStatusDir: deps.turnStatusDir || '',
+    env: deps.env ?? process.env,
+    home,
+    readTurnStatus: deps.readTurnStatus !== false,
   });
 
   // Read-only by default (matches Claude Desktop's "no state file" invariant and avoids

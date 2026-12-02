@@ -1038,6 +1038,32 @@ Antigravity.
   check-in file, the gatekeeper still evaluates it as owned by that PO and
   wakes the PO promptly on `CLEAN`, `APPROVED`, CI, or comment changes.
 
+### Upgrading to 2.21.0
+
+- **Cross-platform lifecycle hooks (Claude Code + Antigravity, all strictly
+  fail-open):**
+  - **Claude Code (`hooks/hooks.json`):** Adds **`StopFailure`**
+    (`hooks/claude-stop-failure.mjs`, recording `quota`/`error` into shared
+    `turn-status/<sessionId>.json` read by `claude-gatekeeper-eval.mjs`),
+    **`PreCompact`** (`hooks/claude-pre-compact.mjs`, preserving check-in paths,
+    Scrumban continuous pull, and `Done = Prod verified` invariants across
+    compaction), and **`Notification`** (`hooks/claude-notify.mjs`, forwarding
+    macOS alerts via `terminal-notifier -activate com.anthropic.claudefordesktop`
+    with `osascript` fallback).
+  - **Antigravity (root `hooks.json`):** Adds **`SessionStart`**
+    (`hooks/session-start-po.mjs` returning Antigravity `injectSteps` inside
+    CC-PO repos) and **`PreToolUse`** (`hooks/agy-pre-tool-guard.mjs` on
+    `run_command`, enforcing `--match-head-commit` on `gh pr merge` and blocking
+    CPU-saturating local `go test -race -count > 1` loops at 0 token cost).
+- **Live Antigravity `ConversationService` state in `agy-gatekeeper.mjs`:**
+  When `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` are available,
+  `agy-gatekeeper.mjs` queries `GetConversation` (authoritative
+  `RUN_STATE_RUNNING` / `RUN_STATE_IDLE` instead of relying solely on 90s
+  `mtime` heuristics) and `ListConversations(parentConversationId)` (discovering
+  live non-archived child subagents even before they are listed in the check-in
+  file), falling back seamlessly to `transcript.jsonl` whenever the API is
+  unavailable.
+
 ## License
 
 [MIT](LICENSE)
