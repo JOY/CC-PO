@@ -21,7 +21,7 @@ export const MAX_SUBAGENT_QUOTA_PROBES = 3;
 export const DEFAULT_DEBOUNCE_MS = 90_000;
 export const DEFAULT_STALE_RUNNING_MS = 15 * 60_000;
 export const DEFAULT_LOCK_TTL_MS = 120_000;
-export const WAKE_PROMPT_VERSION = 3;
+export const WAKE_PROMPT_VERSION = 4;
 
 const FAIL_CONCLUSIONS = new Set([
   'FAILURE',
@@ -549,6 +549,7 @@ export function evaluateSignals({
       signals: {},
       readyPrs: null,
       changedPrs: [],
+      stalledPrs: [],
       stalledSubs: [],
       triggeredIssues: [],
       dispatchableBacklogNumbers: [],
@@ -597,6 +598,7 @@ export function evaluateSignals({
       signals: {},
       readyPrs: null,
       changedPrs: [],
+      stalledPrs: [],
       stalledSubs: [],
       triggeredIssues: [],
       idleSubs: [],
@@ -615,6 +617,7 @@ export function evaluateSignals({
       signals: {},
       readyPrs: null,
       changedPrs: [],
+      stalledPrs: [],
       stalledSubs: [],
       triggeredIssues: [],
       idleSubs: [],
@@ -653,6 +656,7 @@ export function evaluateSignals({
       signals: { waitingForUser: true },
       readyPrs: null,
       changedPrs: [],
+      stalledPrs: [],
       stalledSubs: [],
       triggeredIssues: [],
       dispatchableBacklogNumbers: [],
@@ -708,6 +712,7 @@ export function evaluateSignals({
         signals: { backoff: { consecutiveUnanswered, requiredBackoffMs, elapsedSinceAttempt } },
         readyPrs: null,
         changedPrs: [],
+        stalledPrs: [],
         stalledSubs: [],
         triggeredIssues: [],
         dispatchableBacklogNumbers: [],
@@ -739,6 +744,8 @@ export function evaluateSignals({
 
   let ownPrs = null;
   let readyPrs = null;
+  const stalledPrs = [];
+  const healthyInFlightPrs = [];
   const currentPrFingerprints = {};
   if (validOpenPrs !== null) {
     ownPrs = validOpenPrs.filter((pr) => {
@@ -752,7 +759,27 @@ export function evaluateSignals({
     readyPrs = ownPrs.filter((pr) => pr.mergeStateStatus === 'CLEAN' || pr.mergeStateStatus === 'UNSTABLE');
     for (const pr of ownPrs) {
       currentPrFingerprints[String(pr.number)] = buildPrFingerprint(pr);
+      const prLabels = normalizeLabelNames(pr.labels);
+      const prIsBlocked = prLabels.some((l) => BLOCKED_ISSUE_LABEL_RE.test(l));
+      const prIsOwnerHeld = prLabels.some((l) => OWNER_HOLD_LABEL_RE.test(l));
+      const mergeState = String(pr.mergeStateStatus ?? '').toUpperCase();
+      const reviewDecision = String(pr.reviewDecision ?? '').toUpperCase();
+      const ci = summarizeStatusChecks(pr.statusCheckRollup);
+      const isStalledPr = !prIsBlocked
+        && !prIsOwnerHeld
+        && (mergeState === 'DIRTY' || reviewDecision === 'CHANGES_REQUESTED' || ci.fail > 0);
+      if (isStalledPr) {
+        stalledPrs.push({
+          number: pr.number,
+          mergeStateStatus: mergeState || 'UNKNOWN',
+          reviewDecision: reviewDecision || null,
+          ciFail: ci.fail,
+        });
+      } else {
+        healthyInFlightPrs.push(pr);
+      }
     }
+    stalledPrs.sort((a, b) => b.number - a.number);
   }
 
   const reasons = [];
@@ -1068,10 +1095,19 @@ export function evaluateSignals({
       signals.quiet = { idleMinutes: Math.floor(idleMs / 60_000), activeMinutes };
     }
   } else {
-    const hasWorkInFlight = Boolean((ownPrs && ownPrs.length > 0) || (Array.isArray(subSessions) && subSessions.length > 0));
-    const hasDispatchableBacklog = !poIsPaused && !hasWorkInFlight && dispatchableBacklogNumbers.length > 0;
-    const backlogSig = hasDispatchableBacklog
+    const hasActiveSubs = Array.isArray(subSessions) && subSessions.length > 0;
+    const hasHealthyPrInFlight = healthyInFlightPrs.length > 0;
+    const hasStalledPrs = !poIsPaused && !hasActiveSubs && stalledPrs.length > 0;
+    const hasWorkInFlight = hasActiveSubs || hasHealthyPrInFlight;
+    const hasDispatchableBacklog = !poIsPaused && !hasWorkInFlight && (dispatchableBacklogNumbers.length > 0 || hasStalledPrs);
+    const issueSigPart = dispatchableBacklogNumbers.length > 0
       ? [...dispatchableBacklogNumbers].sort((a, b) => a - b).join(',')
+      : '';
+    const prSigPart = hasStalledPrs
+      ? `prs:${stalledPrs.map((p) => p.number).sort((a, b) => a - b).join(',')}`
+      : '';
+    const backlogSig = hasDispatchableBacklog
+      ? [issueSigPart, prSigPart].filter(Boolean).join('|')
       : '';
     const hbDispatchMin = positiveInt(
       config?.heartbeatDispatchableMinutes ?? config?.gatekeeperHeartbeatDispatchableMinutes,
@@ -1120,6 +1156,7 @@ export function evaluateSignals({
         idleMinutes: Math.floor(idleMs / 60_000),
         thresholdMinutes: thresholdMin,
         dispatchableBacklogCount: dispatchableBacklogNumbers.length,
+        stalledPrCount: stalledPrs.length,
         readyForProdCount: readyForProdIssueNumbers.length,
         untriagedCount: untriagedIssueNumbers.length,
         paused: poIsPaused,
@@ -1152,6 +1189,7 @@ export function evaluateSignals({
     signals,
     readyPrs,
     changedPrs,
+    stalledPrs,
     stalledSubs,
     triggeredIssues,
     dispatchableBacklogNumbers,

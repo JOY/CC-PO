@@ -1064,6 +1064,22 @@ Antigravity.
   file), falling back seamlessly to `transcript.jsonl` whenever the API is
   unavailable.
 
+### Upgrading to 2.21.1
+
+- **Stale `DIRTY` / CI-fail / `CHANGES_REQUESTED` PRs no longer pin idle POs to
+  the 180m `active` tier:** When a line has `0` active sub-sessions and its open
+  PRs are unhealthy (`DIRTY`, `CHANGES_REQUESTED`, or `ci.fail > 0` without
+  `blocked` / `owner-action` labels), `evaluateSignals()` classifies them as
+  `stalledPrs` and evaluates the PO on the 60m `backlog` tier (with backoff),
+  embedding the exact unhealthy PR numbers directly into both Antigravity and
+  Claude wake prompts (`WAKE_PROMPT_VERSION = 4`).
+- **Enforce `ask_question` / `AskUserQuestion` popups for pending release or
+  next-stage approvals:** Both `agy-gatekeeper.mjs` and
+  `claude-gatekeeper-eval.mjs` wake prompts now explicitly require a popup (not
+  plain-text waiting) whenever a line is holding `ready-for-prod` issues for a
+  Production/pilot tag cut or waiting on owner approval for next-stage roadmap
+  work.
+
 ## License
 
 [MIT](LICENSE)

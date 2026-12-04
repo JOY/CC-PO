@@ -797,9 +797,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.21.0 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.21.0');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.21.0');
+test('the version is 2.21.1 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.21.1');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.21.1');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -4271,7 +4271,7 @@ test('2.20.0 action-forcing wakes, paused guard, waiting-for-user skip, and hard
 
 // 2.20.1: Scrumban continuous pull (never wait for the next sprint; pull forward future-sprint Ready/Backlog).
 test('2.20.1 Scrumban continuous pull in SKILL.md, sprint-review.md, and gatekeeper wake prompts', () => {
-  assert.equal(WAKE_PROMPT_VERSION, 3);
+  assert.ok(WAKE_PROMPT_VERSION >= 3);
   const t0 = Date.parse('2026-11-29T10:00:00Z');
   const poId = '9d900347-0000-0000-0000-000000000002';
   const openIssues = [
@@ -4682,4 +4682,135 @@ test('2.21.0 cross-platform hooks (StopFailure, PreCompact, Notification, Agy Se
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// 2.21.1: Stale DIRTY/CI-fail PRs with 0 subagents use backlog 60m tier (not active 180m),
+// and ready-for-prod / Icebox wake prompts enforce ask_question / AskUserQuestion popups.
+test('2.21.1 stale DIRTY/CI-fail PRs trigger backlog tier + wake prompt, and ready-for-prod enforces popup', () => {
+  assert.equal(WAKE_PROMPT_VERSION, 4);
+  const t0 = Date.parse('2026-12-04T06:00:00Z');
+  const poId = 'e0d5207b-0000-0000-0000-000000000001';
+
+  // 1) Ludy Engage scenario: 3 old DIRTY PRs with 0 active subagents and unchanged fingerprints.
+  // Previously pinned to active (180m); now wakes at 65m on backlog tier with stalledPrs embedded.
+  const dirtyPrs = [
+    {
+      number: 5506,
+      labels: [{ name: 'line:social-management' }],
+      mergeStateStatus: 'DIRTY',
+      reviewDecision: 'APPROVED',
+      headRefOid: '1fac646b',
+      updatedAt: '2026-12-03T06:47:17Z',
+      statusCheckRollup: [{ conclusion: 'FAILURE', status: 'COMPLETED' }],
+      comments: [],
+    },
+    {
+      number: 5555,
+      labels: [{ name: 'line:social-management' }],
+      mergeStateStatus: 'DIRTY',
+      reviewDecision: 'APPROVED',
+      headRefOid: '8c3e3bf8',
+      updatedAt: '2026-11-29T23:00:06Z',
+      statusCheckRollup: [{ conclusion: 'SUCCESS', status: 'COMPLETED' }],
+      comments: [],
+    },
+  ];
+  const prevFps = Object.fromEntries(dirtyPrs.map((pr) => [String(pr.number), buildPrFingerprint(pr)]));
+
+  const agyDirty = evaluateGatekeeper({
+    config: {
+      repo: 'DOS/Ludy',
+      owner: 'JOY',
+      language: 'Vietnamese',
+      heartbeatDispatchableMinutes: 60,
+      heartbeatActiveMinutes: 180,
+      heartbeatIdleMinutes: 720,
+      pos: [{ title: 'Ludy Engage PO', conversationId: poId, label: 'line:social-management' }],
+    },
+    poInspections: new Map([['Ludy Engage PO', {
+      po: { conversationId: poId, lastPlannerMs: t0, lastActivityMs: t0, isRunning: false, consecutiveUnansweredWakes: 0 },
+      subSessions: [],
+    }]]),
+    restartTimes: { bootTime: '2026-11-29T00:00:00Z', appStartTime: '2026-12-03T00:00:00Z' },
+    openPrs: dirtyPrs,
+    openIssues: [],
+    prevState: { poStates: { [poId]: { prFingerprints: prevFps, issueFingerprints: {}, wakePromptVersion: WAKE_PROMPT_VERSION } } },
+    nowMs: t0 + 65 * 60_000,
+  });
+  assert.ok(agyDirty.actions[0].message, 'DIRTY PRs with 0 subagents must wake at 65m on backlog tier');
+  assert.match(agyDirty.actions[0].reasons[0], /^safety-heartbeat \(backlog, 65m\)$/);
+  assert.match(agyDirty.actions[0].message, /Stalled\/unhealthy open PRs with 0 active sub-sessions \(2\): #5555 \(DIRTY\), #5506 \(DIRTY, CI fail:1\)/);
+  assert.equal(agyDirty.nextPoStates[poId].idleBacklogSig, 'prs:5506,5555');
+  assert.equal(agyDirty.nextPoStates[poId].idleBacklogWakes, 1);
+
+  // 2) Healthy BLOCKED PR (0 CI fails, not DIRTY) OR blocked/owner-action labeled DIRTY PR stays in active (180m) tier.
+  const heldDirtyPr = [{
+    ...dirtyPrs[0],
+    labels: [{ name: 'line:social-management' }, { name: 'owner-action' }],
+  }];
+  const heldRes = evaluateSignals({
+    po: { title: 'Ludy Engage PO', label: 'line:social-management' },
+    session: { conversationId: poId, lastPlannerMs: t0, lastActivityMs: t0, isRunning: false, consecutiveUnansweredWakes: 0 },
+    subSessions: [],
+    openPrs: heldDirtyPr,
+    openIssues: [],
+    prevPoState: { prFingerprints: { '5506': buildPrFingerprint(heldDirtyPr[0]) }, issueFingerprints: {}, wakePromptVersion: WAKE_PROMPT_VERSION },
+    config: { heartbeatDispatchableMinutes: 60, heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
+    nowMs: t0 + 65 * 60_000,
+    multiSignal: true,
+  });
+  assert.equal(heldRes.shouldWake, false, 'owner-action DIRTY PR must NOT pull PO into 60m backlog tier');
+  assert.deepEqual(heldRes.stalledPrs, []);
+
+  // 3) HRM scenario: ready-for-prod + Icebox P3 issues; WAKE_PROMPT_VERSION=4 resets stale v3 idleBacklogWakes=2,
+  // and both Antigravity & Claude wake prompts require ask_question / AskUserQuestion popup (never plain text).
+  const hrmIssues = [
+    { number: 6273, state: 'OPEN', labels: [{ name: 'line:hrm' }, { name: 'ready-for-prod' }], updatedAt: '2026-12-04T01:41:06Z', comments: [] },
+    { number: 6311, state: 'OPEN', labels: [{ name: 'line:hrm' }, { name: 'priority:P3' }], updatedAt: '2026-12-03T16:02:44Z', comments: [] },
+  ];
+  const hrmPrevFps = Object.fromEntries(hrmIssues.map((i) => [String(i.number), buildIssueFingerprint(i)]));
+  const agyHrm = evaluateGatekeeper({
+    config: {
+      repo: 'DOS/Ludy',
+      owner: 'JOY',
+      language: 'Vietnamese',
+      heartbeatDispatchableMinutes: 60,
+      heartbeatActiveMinutes: 180,
+      heartbeatIdleMinutes: 720,
+      pos: [{ title: 'HRM PO', conversationId: poId, label: 'line:hrm' }],
+    },
+    poInspections: new Map([['HRM PO', {
+      po: { conversationId: poId, lastPlannerMs: t0, lastActivityMs: t0, isRunning: false, consecutiveUnansweredWakes: 0 },
+      subSessions: [],
+    }]]),
+    restartTimes: { bootTime: '2026-11-29T00:00:00Z', appStartTime: '2026-12-03T00:00:00Z' },
+    openPrs: [],
+    openIssues: hrmIssues,
+    prevState: { poStates: { [poId]: { prFingerprints: {}, issueFingerprints: hrmPrevFps, idleBacklogWakes: 2, idleBacklogSig: '6311', wakePromptVersion: 3 } } },
+    nowMs: t0 + 65 * 60_000,
+  });
+  assert.ok(agyHrm.actions[0].message, 'v3->v4 WAKE_PROMPT_VERSION upgrade resets idleBacklogWakes so HRM wakes at 65m');
+  assert.match(agyHrm.actions[0].message, /MUST call ask_question popup with concrete Vietnamese options/);
+  assert.match(agyHrm.actions[0].message, /call ask_question popup now \(never wait in plain text\)/);
+
+  const claudeHrm = evaluateClaudeGatekeeper({
+    repo: 'DOS/Ludy',
+    owner: 'JOY',
+    language: 'Vietnamese',
+    pos: [{ title: 'HRM PO', sessionId: 'claude-hrm-1', labels: ['line:hrm'] }],
+    sessions: [
+      { id: 'claude-hrm-1', title: 'HRM PO', isRunning: false, lastActivityAt: new Date(t0).toISOString() },
+    ],
+    openPrs: dirtyPrs.map((p) => ({ ...p, labels: [{ name: 'line:hrm' }] })),
+    openIssues: hrmIssues,
+    prevState: { poStates: { 'claude-hrm-1': { prFingerprints: {}, issueFingerprints: hrmPrevFps, wakePromptVersion: WAKE_PROMPT_VERSION } } },
+    heartbeatDispatchableMinutes: 60,
+    heartbeatActiveMinutes: 180,
+    heartbeatIdleMinutes: 720,
+    nowMs: t0 + 65 * 60_000,
+  });
+  assert.equal(claudeHrm.wakeList.length, 1);
+  assert.match(claudeHrm.wakeList[0].message, /Stalled\/unhealthy open PRs with 0 active sub-sessions/);
+  assert.match(claudeHrm.wakeList[0].message, /MUST call AskUserQuestion popup with concrete \w+ options/);
+  assert.match(read('README.md'), /### Upgrading to 2\.21\.1/);
 });
