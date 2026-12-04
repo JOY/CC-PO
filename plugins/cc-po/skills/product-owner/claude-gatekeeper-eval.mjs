@@ -228,6 +228,7 @@ function buildClaudeWakeMessage({ po, config, evalResult, restartTimes, nowIso }
     reasons,
     readyPrs,
     changedPrs,
+    stalledPrs = [],
     stalledSubs,
     triggeredIssues,
     dispatchableBacklogNumbers = [],
@@ -271,17 +272,31 @@ function buildClaudeWakeMessage({ po, config, evalResult, restartTimes, nowIso }
     message += ` Issues needing attention: ${detail}.`;
   }
   if (
+    stalledPrs.length > 0
+    && !evalResult.isPaused
+    && (activeSubCount === 0 || evalResult.signals?.safetyHeartbeat?.mode === 'backlog')
+  ) {
+    const detail = stalledPrs.slice(0, 6).map((pr) => {
+      const flags = [pr.mergeStateStatus];
+      if (pr.reviewDecision === 'CHANGES_REQUESTED') flags.push('CHANGES_REQUESTED');
+      if (pr.ciFail > 0) flags.push(`CI fail:${pr.ciFail}`);
+      return `#${pr.number} (${flags.join(', ')})`;
+    }).join(', ');
+    const extra = stalledPrs.length > 6 ? `, +${stalledPrs.length - 6} more` : '';
+    message += ` Stalled/unhealthy open PRs with ${activeSubCount} active sub-sessions (${stalledPrs.length}): ${detail}${extra}. Action required: rebase/fix CI, close obsolete PRs, or label blocked/owner-action instead of idling.`;
+  }
+  if (
     dispatchableBacklogNumbers.length > 0
     && !evalResult.isPaused
     && (activeSubCount === 0 || evalResult.signals?.safetyHeartbeat?.mode === 'backlog')
   ) {
-    message += ` Dispatchable open issues (${dispatchableBacklogNumbers.length}): ${formatIssueSample(dispatchableBacklogNumbers, 8)}. Action required: do NOT end with a no-op digest while slots are free (${activeSubCount}/${subSessionsNormal}) — pull Ready/Backlog or pull forward future-sprint issues into the current sprint (Scrumban: never wait for the next sprint; or cover unclaimed po:<peer> issues after peer_po_issue_cover_wait) and dispatch sub-sessions now; if an issue is genuinely blocked or waiting on ${owner}, label it blocked or owner-action instead of silently idling.`;
+    message += ` Dispatchable open issues (${dispatchableBacklogNumbers.length}): ${formatIssueSample(dispatchableBacklogNumbers, 8)}. Action required: do NOT end with a no-op digest while slots are free (${activeSubCount}/${subSessionsNormal}) — pull Ready/Backlog or pull forward future-sprint issues into the current sprint (Scrumban: never wait for the next sprint; or cover unclaimed po:<peer> issues after peer_po_issue_cover_wait) and dispatch sub-sessions now; if an issue is genuinely blocked or waiting on ${owner}, label it blocked or owner-action instead of silently idling; if only Icebox/P3 issues remain and you are waiting on ${owner} to approve a release or next-stage roadmap, call AskUserQuestion popup now (never wait in plain text).`;
   }
   if (untriagedIssueNumbers.length > 0 && !evalResult.isPaused) {
     message += ` Untriaged open issues (no line:* label, ${untriagedIssueNumbers.length}): ${formatIssueSample(untriagedIssueNumbers, 5)} — triage and label if within your repo scope.`;
   }
   if (readyForProdIssueNumbers.length > 0 && !evalResult.isPaused) {
-    message += ` Ready-for-prod issues awaiting Production release (${readyForProdIssueNumbers.length}): ${formatIssueSample(readyForProdIssueNumbers, 5)} — check if a dev->main promotion batch is due.`;
+    message += ` Ready-for-prod issues awaiting Production release (${readyForProdIssueNumbers.length}): ${formatIssueSample(readyForProdIssueNumbers, 5)} — check if a dev->main promotion batch or Production/pilot tag cut is due; if waiting on ${owner}'s release or next-stage approval and no popup is open, you MUST call AskUserQuestion popup with concrete ${language} options (never just write "waiting for your approval" in plain text and end the turn).`;
   }
   if (
     evalResult.signals?.safetyHeartbeat?.mode === 'idle'
@@ -290,7 +305,7 @@ function buildClaudeWakeMessage({ po, config, evalResult, restartTimes, nowIso }
     && (!readyPrs || readyPrs.length === 0)
     && idleSubs.length === 0
   ) {
-    message += ` Line has 0 open PRs, 0 sub-sessions, and 0 dispatchable issues: if verified dev work awaits Production, advance promotion; otherwise if Ready and Backlog are genuinely empty and you have not recently proposed next work, read roadmap_sources + product gaps and proactively brainstorm 3-5 concrete next backlog proposals with ${owner} via popup.`;
+    message += ` Line has 0 open PRs, 0 sub-sessions, and 0 dispatchable issues: if verified dev work awaits Production, advance promotion; otherwise if Ready and Backlog are genuinely empty and you have not recently proposed next work, read roadmap_sources + product gaps and proactively brainstorm 3-5 concrete next backlog proposals with ${owner} via popup (call AskUserQuestion, never plain text).`;
   }
   if (evalResult.signals?.quotaRecoveryProbe) {
     message += ' Quota recovery probe: check availability and resume paused sub-sessions if recovered.';
