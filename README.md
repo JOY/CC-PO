@@ -1080,6 +1080,22 @@ Antigravity.
   Production/pilot tag cut or waiting on owner approval for next-stage roadmap
   work.
 
+### Upgrading to 2.21.2
+
+- **Exclude `ready-for-prod` from active open-issue gatekeeper queries:**
+  Both `defaultQueryOpenIssues` (`agy-gatekeeper.mjs`) and
+  `queryClaudeOpenIssues` (`claude-gatekeeper-eval.mjs`) now run Pass 1 with
+  `--search "-label:ready-for-prod"` (with graceful fallback to standard
+  `gh issue list` if GitHub Search API throttles) and Pass 2 with lightweight
+  `--label ready-for-prod` (0 Search API calls, no comments). Lines holding
+  30–100+ `ready-for-prod` issues awaiting Production tags no longer drown out
+  older dispatchable issues or drop the PO into the 720m `idle` tier.
+- **No silent "empty line" pauses (`SKILL.md` + `WAKE_PROMPT_VERSION = 5`):**
+  POs must check `--search "-label:ready-for-prod -label:owner-action"` before
+  declaring a line empty and must open an `ask_question` / `AskUserQuestion`
+  popup (rather than pausing silently in plain text) when truly empty or waiting
+  on release/roadmap approval.
+
 ## License
 
 [MIT](LICENSE)
