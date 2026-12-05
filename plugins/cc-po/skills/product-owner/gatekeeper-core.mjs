@@ -21,7 +21,7 @@ export const MAX_SUBAGENT_QUOTA_PROBES = 3;
 export const DEFAULT_DEBOUNCE_MS = 90_000;
 export const DEFAULT_STALE_RUNNING_MS = 15 * 60_000;
 export const DEFAULT_LOCK_TTL_MS = 120_000;
-export const WAKE_PROMPT_VERSION = 4;
+export const WAKE_PROMPT_VERSION = 5;
 
 const FAIL_CONCLUSIONS = new Set([
   'FAILURE',

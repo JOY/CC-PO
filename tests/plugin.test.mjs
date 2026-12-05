@@ -797,9 +797,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.21.1 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.21.1');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.21.1');
+test('the version is 2.21.2 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.21.2');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.21.2');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -4426,10 +4426,10 @@ test('2.20.3 per-line open issue queries and check-in tracked PR fallback for un
   };
   const agyIssues = defaultQueryOpenIssues('DOS/Ludy', fakeGh, ['line:accounting', 'line:hrm']);
   assert.deepEqual(agyIssues.map((i) => i.number).sort((a, b) => a - b), [5160, 5216, 5900]);
-  assert.equal(seenCalls.length, 3, '2 label queries + 1 untriaged pass');
+  assert.equal(seenCalls.length, 5, '2 labels x (active + ready-for-prod) + 1 untriaged pass');
   assert.ok(seenCalls[0].includes('--label') && seenCalls[0].includes('line:accounting'));
-  assert.ok(seenCalls[1].includes('--label') && seenCalls[1].includes('line:hrm'));
-  assert.ok(!seenCalls[2].includes('--label'));
+  assert.ok(seenCalls[2].includes('--label') && seenCalls[2].includes('line:hrm'));
+  assert.ok(!seenCalls[4].includes('--label'));
 
   const claudeIssues = queryClaudeOpenIssues('DOS/Ludy', fakeGh, ['line:accounting', 'line:hrm']);
   assert.deepEqual(claudeIssues.map((i) => i.number).sort((a, b) => a - b), [5160, 5216, 5900]);
@@ -4687,7 +4687,7 @@ test('2.21.0 cross-platform hooks (StopFailure, PreCompact, Notification, Agy Se
 // 2.21.1: Stale DIRTY/CI-fail PRs with 0 subagents use backlog 60m tier (not active 180m),
 // and ready-for-prod / Icebox wake prompts enforce ask_question / AskUserQuestion popups.
 test('2.21.1 stale DIRTY/CI-fail PRs trigger backlog tier + wake prompt, and ready-for-prod enforces popup', () => {
-  assert.equal(WAKE_PROMPT_VERSION, 4);
+  assert.ok(WAKE_PROMPT_VERSION >= 4);
   const t0 = Date.parse('2026-12-04T06:00:00Z');
   const poId = 'e0d5207b-0000-0000-0000-000000000001';
 
@@ -4813,4 +4813,54 @@ test('2.21.1 stale DIRTY/CI-fail PRs trigger backlog tier + wake prompt, and rea
   assert.match(claudeHrm.wakeList[0].message, /Stalled\/unhealthy open PRs with 0 active sub-sessions/);
   assert.match(claudeHrm.wakeList[0].message, /MUST call AskUserQuestion popup with concrete \w+ options/);
   assert.match(read('README.md'), /### Upgrading to 2\.21\.1/);
+});
+
+// 2.21.2: Exclude ready-for-prod from active issue queries so 30-100+ ready-for-prod issues never starve dispatchable work,
+// and forbid POs from declaring a line empty without filtering -label:ready-for-prod.
+test('2.21.2 open-issue queries exclude ready-for-prod on Pass 1, sample ready-for-prod on Pass 2, and fall back cleanly', () => {
+  assert.equal(WAKE_PROMPT_VERSION, 5);
+  for (const [name, queryFn] of [
+    ['agy-gatekeeper', defaultQueryOpenIssues],
+    ['claude-gatekeeper-eval', queryClaudeOpenIssues],
+  ]) {
+    // 1) Per-line: Pass 1 uses --search -label:ready-for-prod, Pass 2 uses --label ready-for-prod (no --search, no comments).
+    const calls = [];
+    const issues = queryFn('DOS/Ludy', (cmd, args) => {
+      calls.push(args);
+      const searchIdx = args.indexOf('--search');
+      const searchVal = searchIdx !== -1 ? args[searchIdx + 1] : '';
+      const hasReadyLabel = args.includes('ready-for-prod');
+      if (args.includes('line:meetings') && searchVal === '-label:ready-for-prod') {
+        return { status: 0, stdout: JSON.stringify([{ number: 5824, state: 'OPEN', labels: [{ name: 'line:meetings' }] }]), stderr: '' };
+      }
+      if (args.includes('line:meetings') && hasReadyLabel) {
+        return { status: 0, stdout: JSON.stringify([{ number: 6370, state: 'OPEN', labels: [{ name: 'line:meetings' }, { name: 'ready-for-prod' }] }]), stderr: '' };
+      }
+      return { status: 0, stdout: '[]', stderr: '' };
+    }, ['line:meetings']);
+
+    assert.deepEqual(issues.map((i) => i.number).sort((a, b) => a - b), [5824, 6370], `${name}: returns both active and ready-for-prod issues`);
+    assert.equal(calls.length, 3, `${name}: Pass 1 active + Pass 2 ready-for-prod + untriaged pass`);
+    assert.ok(calls[0].includes('--search') && calls[0].includes('-label:ready-for-prod'), `${name}: Pass 1 excludes ready-for-prod`);
+    assert.ok(!calls[1].includes('--search') && calls[1].includes('ready-for-prod'), `${name}: Pass 2 uses --label ready-for-prod without Search API`);
+    assert.doesNotMatch(calls[1][calls[1].indexOf('--json') + 1], /comments/, `${name}: Pass 2 omits comments`);
+
+    // 2) Search API failure falls back to standard --label query without --search and skips redundant Pass 2.
+    const fbCalls = [];
+    const fbIssues = queryFn('DOS/Ludy', (cmd, args) => {
+      fbCalls.push(args);
+      if (args.includes('--search')) {
+        return { status: 1, stdout: '', stderr: 'API rate limit exceeded for search' };
+      }
+      return { status: 0, stdout: JSON.stringify([{ number: 5990, state: 'OPEN', labels: [{ name: 'line:meetings' }] }]), stderr: '' };
+    }, ['line:meetings']);
+    assert.deepEqual(fbIssues.map((i) => i.number), [5990], `${name}: search fallback succeeds`);
+    assert.ok(fbCalls.some((a) => a.includes('line:meetings') && !a.includes('--search')), `${name}: fell back to non-search query`);
+  }
+
+  // 3) SKILL.md and README document -label:ready-for-prod guard and SKILL.md stays <= 18 KB.
+  const skill = read('plugins/cc-po/skills/product-owner/SKILL.md');
+  assert.ok(Buffer.byteLength(skill, 'utf8') <= 18000, 'SKILL.md must stay <= 18 KB');
+  assert.match(skill, /-label:ready-for-prod/);
+  assert.match(read('README.md'), /### Upgrading to 2\.21\.2/);
 });

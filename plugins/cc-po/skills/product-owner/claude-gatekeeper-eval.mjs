@@ -134,49 +134,92 @@ export function queryClaudeOpenPrs(repo, execSync = spawnSync) {
 
 export function queryClaudeOpenIssues(repo, execSync = spawnSync, labels = []) {
   if (!REPO_RE.test(repo)) throw new Error('invalid repo name');
-  const runIssueList = (limit, fields, label = '') => {
+  const runIssueList = (limit, fields, { label = '', extraLabels = [], search = '' } = {}) => {
     const args = ['issue', 'list', `--repo=${repo}`, '--state', 'open'];
     if (label) args.push('--label', label);
+    for (const extra of extraLabels) {
+      if (extra) args.push('--label', extra);
+    }
+    if (search) args.push('--search', search);
     args.push('--limit', String(limit), '--json', fields);
     return execSync('gh', args, { encoding: 'utf8', shell: false, timeout: 25_000 });
   };
-  const fetchOne = (limitFull, limitFallback, label = '') => {
-    let res = runIssueList(limitFull, 'number,state,labels,updatedAt,comments', label);
-    if (res.status !== 0) {
-      res = runIssueList(limitFallback, 'number,state,labels,updatedAt', label);
+  const fetchOne = (limitFull, limitFallback, { label = '', extraLabels = [], search = '', includeComments = true } = {}) => {
+    const fullFields = includeComments ? 'number,state,labels,updatedAt,comments' : 'number,state,labels,updatedAt';
+    let usedSearch = Boolean(search);
+    let res = runIssueList(limitFull, fullFields, { label, extraLabels, search });
+    if (res.status !== 0 && search) {
+      usedSearch = false;
+      res = runIssueList(limitFallback, 'number,state,labels,updatedAt', { label, extraLabels });
+    } else if (res.status !== 0) {
+      res = runIssueList(limitFallback, 'number,state,labels,updatedAt', { label, extraLabels, search });
     }
     if (res.status !== 0) {
       throw new Error((res.stderr || res.error?.message || 'gh issue list failed').trim().split(/\r?\n/)[0]);
     }
-    return JSON.parse(res.stdout || '[]');
+    return { items: JSON.parse(res.stdout || '[]'), usedSearch };
+  };
+  const mergeIssues = (byNumber, list) => {
+    for (const issue of list) {
+      if (Number.isInteger(issue?.number) && !byNumber.has(issue.number)) {
+        byNumber.set(issue.number, issue);
+      }
+    }
   };
 
   const uniqueLabels = Array.isArray(labels)
     ? [...new Set(labels.map((l) => (typeof l === 'string' ? l.trim() : '')).filter(Boolean))]
     : [];
-  if (uniqueLabels.length === 0) {
-    return fetchOne(50, 100);
-  }
-
   const byNumber = new Map();
   let anySucceeded = false;
   let lastError = null;
-  for (const lbl of uniqueLabels) {
+
+  if (uniqueLabels.length === 0) {
+    let usedSearch = false;
     try {
-      for (const issue of fetchOne(30, 50, lbl)) {
-        if (Number.isInteger(issue?.number)) byNumber.set(issue.number, issue);
-      }
+      const r = fetchOne(50, 100, { search: '-label:ready-for-prod' });
+      usedSearch = r.usedSearch;
+      mergeIssues(byNumber, r.items);
       anySucceeded = true;
     } catch (err) {
       lastError = err;
     }
-  }
-  try {
-    for (const issue of fetchOne(20, 30, '')) {
-      if (Number.isInteger(issue?.number) && !byNumber.has(issue.number)) {
-        byNumber.set(issue.number, issue);
+    if (usedSearch) {
+      try {
+        const r = fetchOne(15, 15, { extraLabels: ['ready-for-prod'], includeComments: false });
+        mergeIssues(byNumber, r.items);
+        anySucceeded = true;
+      } catch (err) {
+        lastError = err;
       }
     }
+    if (!anySucceeded && lastError) throw lastError;
+    return [...byNumber.values()];
+  }
+
+  for (const lbl of uniqueLabels) {
+    let usedSearch = false;
+    try {
+      const r = fetchOne(30, 50, { label: lbl, search: '-label:ready-for-prod' });
+      usedSearch = r.usedSearch;
+      mergeIssues(byNumber, r.items);
+      anySucceeded = true;
+    } catch (err) {
+      lastError = err;
+    }
+    if (usedSearch) {
+      try {
+        const r = fetchOne(10, 10, { label: lbl, extraLabels: ['ready-for-prod'], includeComments: false });
+        mergeIssues(byNumber, r.items);
+        anySucceeded = true;
+      } catch (err) {
+        lastError = err;
+      }
+    }
+  }
+  try {
+    const r = fetchOne(20, 30, { search: '-label:ready-for-prod' });
+    mergeIssues(byNumber, r.items);
     anySucceeded = true;
   } catch (err) {
     lastError = err;
@@ -305,7 +348,7 @@ function buildClaudeWakeMessage({ po, config, evalResult, restartTimes, nowIso }
     && (!readyPrs || readyPrs.length === 0)
     && idleSubs.length === 0
   ) {
-    message += ` Line has 0 open PRs, 0 sub-sessions, and 0 dispatchable issues: if verified dev work awaits Production, advance promotion; otherwise if Ready and Backlog are genuinely empty and you have not recently proposed next work, read roadmap_sources + product gaps and proactively brainstorm 3-5 concrete next backlog proposals with ${owner} via popup (call AskUserQuestion, never plain text).`;
+    message += ` Line has 0 open PRs, 0 sub-sessions, and 0 dispatchable issues: first verify non-ready-for-prod backlog via gh issue list --state open --label <line> --search "-label:ready-for-prod -label:owner-action" (never declare empty from an unfiltered --limit 30 list); if verified dev work awaits Production, advance promotion or ask ${owner} via AskUserQuestion popup; otherwise if Ready and Backlog are genuinely empty and you have not recently proposed next work, read roadmap_sources + product gaps and proactively brainstorm 3-5 concrete next backlog proposals with ${owner} via popup (call AskUserQuestion, never silently pause in plain text).`;
   }
   if (evalResult.signals?.quotaRecoveryProbe) {
     message += ' Quota recovery probe: check availability and resume paused sub-sessions if recovered.';
