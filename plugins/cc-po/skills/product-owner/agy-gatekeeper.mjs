@@ -917,16 +917,23 @@ export function buildSendMessageArgs(prefixArgs, conversationId, message, { asUs
 export function resolveRecoverySendOptions(action, poConfig = {}, config = {}) {
   const isRecoveryProbe = Array.isArray(action?.reasons) && action.reasons.includes('quota-recovery-probe');
   if (!isRecoveryProbe) return { asUser: false, model: '' };
-  if (action.lastTurnStatus === 'error' && config?.recoveryAsUserOnError !== false) {
-    return { asUser: true, model: '' };
-  }
-  if (action.lastTurnStatus === 'quota' && (Number(action.consecutiveUnansweredWakes) || 0) >= 1) {
+  const unanswered = Number(action.consecutiveUnansweredWakes) || 0;
+  if (action.lastTurnStatus === 'quota' && unanswered >= 1) {
     const fallbackModel = (typeof poConfig?.fallbackModel === 'string' && poConfig.fallbackModel.trim())
       || (typeof config?.recoveryFallbackModel === 'string' && config.recoveryFallbackModel.trim())
       || '';
     if (fallbackModel && SAFE_MODEL_ID_RE.test(fallbackModel)) {
       return { asUser: true, model: fallbackModel };
     }
+  }
+  // Unlock hard-errored or silently-terminated ("Error Unknown") conversations where
+  // Antigravity queues SYSTEM_MESSAGEs until a USER_INPUT (--as-user) arrives, even if
+  // the Stop hook previously recorded status="ok".
+  if (
+    config?.recoveryAsUserOnError !== false
+    && (action.lastTurnStatus === 'error' || unanswered >= 1)
+  ) {
+    return { asUser: true, model: '' };
   }
   return { asUser: false, model: '' };
 }

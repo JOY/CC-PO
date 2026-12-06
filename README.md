@@ -1122,6 +1122,23 @@ Antigravity.
   `claude-sonnet-5-5-high`, `claude-opus-5-5-high`, and rolling
   aliases `fable` / `best`.
 
+### Upgrading to 2.22.1
+
+- **Unlock silently-terminated (`Error Unknown`) Antigravity POs with `--as-user`:**
+  `resolveRecoverySendOptions()` in `agy-gatekeeper.mjs` now sends
+  `agentapi send-message --as-user` on **any** `quota-recovery-probe` with
+  `consecutiveUnansweredWakes >= 1` (even when the `Stop` hook wrote
+  `status: "ok"` before an unexpected `Error Unknown` crash), unlocking queued
+  POs automatically after the first backoff window instead of waiting for manual
+  chat input.
+- **Minimal-`PATH` fail-open wrapper for Antigravity hooks (`hooks/run-node-hook.sh`):**
+  All 4 Antigravity hooks in root `plugins/cc-po/hooks.json` now run via
+  `sh ./hooks/run-node-hook.sh`, resolving `node` across Homebrew, `~/.local/share/node*`,
+  `nvm`, `volta`, `fnm`, `asdf`, and `mise` even after GUI restarts with
+  `PATH=/usr/bin:/bin` — and failing open (`{"decision":"allow"}`, exit `0`)
+  instead of returning `exit 127` (`sh: node: command not found`) and blocking
+  `run_command`.
+
 ## License
 
 [MIT](LICENSE)
