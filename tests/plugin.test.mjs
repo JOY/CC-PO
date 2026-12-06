@@ -801,9 +801,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.22.1 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.22.1');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.22.1');
+test('the version is 2.22.2 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.22.2');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.22.2');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -4822,7 +4822,7 @@ test('2.21.1 stale DIRTY/CI-fail PRs trigger backlog tier + wake prompt, and rea
 // 2.21.2: Exclude ready-for-prod from active issue queries so 30-100+ ready-for-prod issues never starve dispatchable work,
 // and forbid POs from declaring a line empty without filtering -label:ready-for-prod.
 test('2.21.2 open-issue queries exclude ready-for-prod on Pass 1, sample ready-for-prod on Pass 2, and fall back cleanly', () => {
-  assert.equal(WAKE_PROMPT_VERSION, 5);
+  assert.ok(WAKE_PROMPT_VERSION >= 5);
   for (const [name, queryFn] of [
     ['agy-gatekeeper', defaultQueryOpenIssues],
     ['claude-gatekeeper-eval', queryClaudeOpenIssues],
@@ -5068,4 +5068,108 @@ test('2.22.1 --as-user unlocks unanswered status=ok probes and run-node-hook.sh 
     }
   }
   assert.match(read('README.md'), /### Upgrading to 2\.22\.1/);
+});
+
+// 2.22.2: One-shot 60m empty-brainstorm wake when an active line transitions to 0 PRs + 0 dispatchable work,
+// then drops cleanly back to the 720m idle tier without spamming.
+test('2.22.2 one-shot 60m empty-brainstorm wake on active->empty transition, then 720m idle tier', () => {
+  assert.equal(WAKE_PROMPT_VERSION, 6);
+  const t0 = Date.parse('2026-12-06T11:00:00Z');
+  const poId = '8398848f-8ede-4027-bb91-9c0958fd2d7f';
+  const ownerIssue = {
+    number: 3184,
+    state: 'OPEN',
+    labels: [{ name: 'line:meetings' }, { name: 'owner-action' }],
+    updatedAt: '2026-12-06T10:50:00Z',
+    comments: [],
+  };
+  const ownerFp = { '3184': buildIssueFingerprint(ownerIssue) };
+  const cfg = {
+    repo: 'DOS/Ludy',
+    owner: 'JOY',
+    language: 'Vietnamese',
+    heartbeatDispatchableMinutes: 60,
+    heartbeatActiveMinutes: 180,
+    heartbeatIdleMinutes: 720,
+    pos: [{ title: 'AI Meeting Notes PO', conversationId: poId, label: 'line:meetings' }],
+  };
+
+  // 1) Line was recently active (lastNonIdleAtMs > 0) and now has 0 PRs / 0 dispatchable issues (all owner-action).
+  //    At +65m -> fires ONE empty-brainstorm wake with ask_question directive and records emptyBrainstormSentAtMs.
+  const firstEmpty = evaluateGatekeeper({
+    config: cfg,
+    poInspections: new Map([['AI Meeting Notes PO', {
+      po: { conversationId: poId, lastPlannerMs: t0, lastActivityMs: t0, isRunning: false, consecutiveUnansweredWakes: 0 },
+      subSessions: [],
+    }]]),
+    restartTimes: { bootTime: '2026-11-29T00:00:00Z', appStartTime: '2026-12-03T00:00:00Z' },
+    openPrs: [],
+    openIssues: [ownerIssue],
+    prevState: {
+      poStates: {
+        [poId]: {
+          prFingerprints: {},
+          issueFingerprints: ownerFp,
+          lastNonIdleAtMs: t0 - 10 * 60_000,
+          emptyBrainstormSentAtMs: 0,
+          wakePromptVersion: WAKE_PROMPT_VERSION,
+        },
+      },
+    },
+    nowMs: t0 + 65 * 60_000,
+  });
+  assert.ok(firstEmpty.actions[0].message, 'active->empty transition must fire one-shot empty-brainstorm at 65m');
+  assert.match(firstEmpty.actions[0].reasons[0], /^safety-heartbeat \(empty-brainstorm, 65m\)$/);
+  assert.match(firstEmpty.actions[0].message, /you MUST call ask_question with concrete Vietnamese options/);
+  assert.equal(firstEmpty.nextPoStates[poId].emptyBrainstormSentAtMs, t0 + 65 * 60_000);
+
+  // 2) After the one-shot empty-brainstorm already fired, staying empty at +200m does NOT re-wake (waits for 720m idle).
+  const afterOneShot = evaluateSignals({
+    po: { title: 'AI Meeting Notes PO', label: 'line:meetings' },
+    session: { conversationId: poId, lastPlannerMs: t0 + 70 * 60_000, lastActivityMs: t0 + 70 * 60_000, isRunning: false, consecutiveUnansweredWakes: 0 },
+    subSessions: [],
+    openPrs: [],
+    openIssues: [ownerIssue],
+    prevPoState: firstEmpty.nextPoStates[poId],
+    config: cfg,
+    nowMs: t0 + 270 * 60_000,
+    multiSignal: true,
+  });
+  assert.equal(afterOneShot.shouldWake, false, 'after one-shot empty-brainstorm, line must drop to 720m idle tier');
+
+  // 3) Paused line NEVER fires empty-brainstorm.
+  const pausedEmpty = evaluateSignals({
+    po: { title: 'AI Meeting Notes PO', label: 'line:meetings', paused: true },
+    session: { conversationId: poId, lastPlannerMs: t0, lastActivityMs: t0, isRunning: false, consecutiveUnansweredWakes: 0 },
+    subSessions: [],
+    openPrs: [],
+    openIssues: [ownerIssue],
+    prevPoState: { prFingerprints: {}, issueFingerprints: ownerFp, lastNonIdleAtMs: t0 - 10 * 60_000, wakePromptVersion: WAKE_PROMPT_VERSION },
+    config: cfg,
+    nowMs: t0 + 65 * 60_000,
+    multiSignal: true,
+  });
+  assert.equal(pausedEmpty.shouldWake, false);
+
+  // 4) Claude evaluator also emits AskUserQuestion popup directive on empty-brainstorm.
+  const claudeEmpty = evaluateClaudeGatekeeper({
+    repo: 'DOS/Ludy',
+    pos: [{ title: 'AI Meeting Notes PO', sessionId: 'claude-mtg-1', labels: ['line:meetings'] }],
+    sessions: [{ id: 'claude-mtg-1', title: 'AI Meeting Notes PO', isRunning: false, lastActivityAt: new Date(t0).toISOString() }],
+    openPrs: [],
+    openIssues: [ownerIssue],
+    prevState: {
+      poStates: {
+        'claude-mtg-1': { prFingerprints: {}, issueFingerprints: ownerFp, lastNonIdleAtMs: t0 - 10 * 60_000, wakePromptVersion: WAKE_PROMPT_VERSION },
+      },
+    },
+    heartbeatDispatchableMinutes: 60,
+    heartbeatActiveMinutes: 180,
+    heartbeatIdleMinutes: 720,
+    nowMs: t0 + 65 * 60_000,
+  });
+  assert.equal(claudeEmpty.wakeList.length, 1);
+  assert.match(claudeEmpty.wakeList[0].reasons[0], /^safety-heartbeat \(empty-brainstorm, 65m\)$/);
+  assert.match(claudeEmpty.wakeList[0].message, /you MUST call AskUserQuestion/);
+  assert.match(read('README.md'), /### Upgrading to 2\.22\.2/);
 });

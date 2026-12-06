@@ -472,13 +472,13 @@ function buildWakeMessage({ po, config, evalResult, restartTimes, nowIso, useMul
       message += ` Ready-for-prod issues awaiting Production release (${readyForProdIssueNumbers.length}): ${formatIssueSample(readyForProdIssueNumbers, 5)} — check if a dev->main promotion batch or Production/pilot tag cut is due; if waiting on ${owner}'s release or next-stage approval and no popup is open, you MUST call ask_question popup with concrete ${language} options (never just write "waiting for your approval" in plain text and end the turn).`;
     }
     if (
-      evalResult.signals?.safetyHeartbeat?.mode === 'idle'
+      (evalResult.signals?.safetyHeartbeat?.mode === 'idle' || evalResult.signals?.safetyHeartbeat?.mode === 'empty-brainstorm')
       && !evalResult.isPaused
       && dispatchableBacklogNumbers.length === 0
       && (!readyPrs || readyPrs.length === 0)
       && idleSubs.length === 0
     ) {
-      message += ` Line has 0 open PRs, 0 sub-sessions, and 0 dispatchable issues: first verify non-ready-for-prod backlog via gh issue list --state open --label <line> --search "-label:ready-for-prod -label:owner-action" (never declare empty from an unfiltered --limit 30 list); if verified dev work awaits Production, advance promotion or ask ${owner} via ask_question popup; otherwise if Ready and Backlog are genuinely empty and you have not recently proposed next work, read roadmap_sources + product gaps and proactively brainstorm 3-5 concrete next backlog proposals with ${owner} via popup (call ask_question, never silently pause in plain text).`;
+      message += ` Line has 0 open PRs, 0 sub-sessions, and 0 dispatchable issues: first verify non-ready-for-prod backlog via gh issue list --state open --label <line> --search "-label:ready-for-prod -label:owner-action" (never declare empty from an unfiltered --limit 30 list); if verified dev work awaits Production, advance promotion or ask ${owner} via ask_question popup; otherwise if Ready and Backlog are genuinely empty and you have not recently proposed next work, read roadmap_sources + product gaps and proactively brainstorm 3-5 concrete next backlog proposals with ${owner} via popup (you MUST call ask_question with concrete ${language} options for next-stage work or pending owner-action sign-offs, never silently pause in plain text).`;
     }
     if (evalResult.signals?.quotaRecoveryProbe) {
       message += ' Quota recovery probe: verify model quota availability and resume paused subagents if recovered.';
