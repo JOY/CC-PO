@@ -1139,6 +1139,19 @@ Antigravity.
   instead of returning `exit 127` (`sh: node: command not found`) and blocking
   `run_command`.
 
+### Upgrading to 2.22.2
+
+- **One-shot 60m `empty-brainstorm` wake when a line finishes its backlog
+  (`gatekeeper-core.mjs`, `WAKE_PROMPT_VERSION = 6`):**
+  When an active line transitions to `0` open PRs, `0` active sub-sessions, and
+  `0` dispatchable issues (for example, after triaging all remaining issues to
+  `owner-action` / `blocked`), the gatekeeper now fires **one** `safety-heartbeat
+  (empty-brainstorm)` wake at 60 minutes (instead of waiting 12 hours), requiring
+  the PO to read `roadmap_sources` + product gaps and open an `ask_question` /
+  `AskUserQuestion` popup proposing 3–5 concrete next-stage backlog items (or
+  pending `owner-action` sign-offs). Once sent, the line drops cleanly to the
+  720m `idle` tier until new work arrives.
+
 ## License
 
 [MIT](LICENSE)

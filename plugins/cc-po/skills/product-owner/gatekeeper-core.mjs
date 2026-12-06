@@ -21,7 +21,7 @@ export const MAX_SUBAGENT_QUOTA_PROBES = 3;
 export const DEFAULT_DEBOUNCE_MS = 90_000;
 export const DEFAULT_STALE_RUNNING_MS = 15 * 60_000;
 export const DEFAULT_LOCK_TTL_MS = 120_000;
-export const WAKE_PROMPT_VERSION = 5;
+export const WAKE_PROMPT_VERSION = 6;
 
 const FAIL_CONCLUSIONS = new Set([
   'FAILURE',
@@ -1081,14 +1081,19 @@ export function evaluateSignals({
 
   // Signal 6: safety-heartbeat (replaces legacy quiet in multi-signal mode).
   // Gate on max(lastPlannerMs, prevSentAtMs) so a queued wake can never re-fire safety-heartbeat every 10m.
-  // 3 tiers:
-  //   - backlog (0 PRs, 0 subagents, >=1 open unblocked/unclaimed/non-owner-action issue): 60m -> 120m -> 180m cap
-  //   - active (open PRs or active subagents): 180m
-  //   - idle (truly empty or all issues blocked/owner-held): 720m
+  // 4 tiers:
+  //   - backlog (0 healthy PRs, 0 subagents, >=1 dispatchable issue or stalled PR): 60m -> 120m -> 180m -> 360m
+  //   - active (healthy open PRs or active subagents): 180m
+  //   - empty-brainstorm (one-shot 60m nudge after a line transitions to 0 PRs / 0 dispatchable work without a popup)
+  //   - idle (truly empty after one-shot brainstorm, or paused): 720m
   const idleMs = nowMs - lastPlannerMs;
   const heartbeatIdleMs = nowMs - Math.max(lastPlannerMs, prevSentAtMs);
   let nextIdleBacklogWakes = 0;
   let nextIdleBacklogSig = '';
+  let nextLastNonIdleAtMs = typeof prevPoState?.lastNonIdleAtMs === 'number' ? prevPoState.lastNonIdleAtMs : 0;
+  let nextEmptyBrainstormSentAtMs = typeof prevPoState?.emptyBrainstormSentAtMs === 'number'
+    ? prevPoState.emptyBrainstormSentAtMs
+    : 0;
   if (!useMultiSignal) {
     if (idleMs >= activeWindowMs) {
       reasons.push(`quiet for ${Math.floor(idleMs / 60_000)} minutes`);
@@ -1131,6 +1136,24 @@ export function evaluateSignals({
     nextIdleBacklogWakes = prevIdleBacklogWakes;
     nextIdleBacklogSig = backlogSig;
 
+    if (hasWorkInFlight || hasDispatchableBacklog) {
+      nextLastNonIdleAtMs = nowMs;
+      nextEmptyBrainstormSentAtMs = 0;
+    }
+
+    const upgradedFromOlderPrompt = typeof prevPoState?.wakePromptVersion === 'number'
+      && prevPoState.wakePromptVersion > 0
+      && prevPoState.wakePromptVersion < WAKE_PROMPT_VERSION;
+    const emptyBrainstormEligible = Boolean(
+      config?.emptyLineBrainstorm !== false
+      && !poIsPaused
+      && !hasWorkInFlight
+      && !hasDispatchableBacklog
+      && prevPoState
+      && (nextLastNonIdleAtMs > 0 || upgradedFromOlderPrompt)
+      && !(nextEmptyBrainstormSentAtMs > 0),
+    );
+
     let mode = 'idle';
     let thresholdMin = hbIdleMin;
     if (poIsPaused) {
@@ -1147,6 +1170,9 @@ export function evaluateSignals({
         const stepFactor = 2 ** Math.min(2, prevIdleBacklogWakes);
         thresholdMin = Math.min(Math.max(hbDispatchMin, hbActiveMin), hbDispatchMin * stepFactor);
       }
+    } else if (emptyBrainstormEligible) {
+      mode = 'empty-brainstorm';
+      thresholdMin = hbDispatchMin;
     }
 
     if (heartbeatIdleMs >= thresholdMin * 60_000) {
@@ -1163,6 +1189,8 @@ export function evaluateSignals({
       };
       if (mode === 'backlog') {
         nextIdleBacklogWakes = prevIdleBacklogWakes + 1;
+      } else if (mode === 'empty-brainstorm') {
+        nextEmptyBrainstormSentAtMs = nowMs;
       }
     }
   }
@@ -1181,6 +1209,8 @@ export function evaluateSignals({
     subagentQuotaProbe: nextSubQuotaProbe,
     idleBacklogWakes: nextIdleBacklogWakes,
     idleBacklogSig: nextIdleBacklogSig,
+    lastNonIdleAtMs: nextLastNonIdleAtMs,
+    emptyBrainstormSentAtMs: nextEmptyBrainstormSentAtMs,
     wakePromptVersion: WAKE_PROMPT_VERSION,
     lastEvaluatedAtMs: nowMs,
   };
