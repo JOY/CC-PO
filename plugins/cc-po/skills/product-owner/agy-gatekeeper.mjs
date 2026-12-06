@@ -899,16 +899,59 @@ export function defaultQueryOpenIssues(repo, execSync = spawnSync, labels = []) 
 const DEFAULT_SEND_TIMEOUT_MS = 60_000;
 const SEND_BACKOFF_BASE_MINUTES = 10;
 const SEND_BACKOFF_MAX_MINUTES = 60;
+const SAFE_MODEL_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 
-function defaultSendMessage(conversationId, message, resolvedCmd = resolveAgentApiCommand(), timeoutMs = DEFAULT_SEND_TIMEOUT_MS) {
+export function buildSendMessageArgs(prefixArgs, conversationId, message, { asUser = false, model = '' } = {}) {
+  const args = [...(Array.isArray(prefixArgs) ? prefixArgs : []), 'send-message'];
+  if (asUser) {
+    args.push('--as-user');
+    const cleanModel = typeof model === 'string' ? model.trim() : '';
+    if (cleanModel && SAFE_MODEL_ID_RE.test(cleanModel)) {
+      args.push(`--model=${cleanModel}`);
+    }
+  }
+  args.push(conversationId, message);
+  return args;
+}
+
+export function resolveRecoverySendOptions(action, poConfig = {}, config = {}) {
+  const isRecoveryProbe = Array.isArray(action?.reasons) && action.reasons.includes('quota-recovery-probe');
+  if (!isRecoveryProbe) return { asUser: false, model: '' };
+  if (action.lastTurnStatus === 'error' && config?.recoveryAsUserOnError !== false) {
+    return { asUser: true, model: '' };
+  }
+  if (action.lastTurnStatus === 'quota' && (Number(action.consecutiveUnansweredWakes) || 0) >= 1) {
+    const fallbackModel = (typeof poConfig?.fallbackModel === 'string' && poConfig.fallbackModel.trim())
+      || (typeof config?.recoveryFallbackModel === 'string' && config.recoveryFallbackModel.trim())
+      || '';
+    if (fallbackModel && SAFE_MODEL_ID_RE.test(fallbackModel)) {
+      return { asUser: true, model: fallbackModel };
+    }
+  }
+  return { asUser: false, model: '' };
+}
+
+function defaultSendMessage(
+  conversationId,
+  message,
+  resolvedCmd = resolveAgentApiCommand(),
+  timeoutMs = DEFAULT_SEND_TIMEOUT_MS,
+  sendOptions = {},
+) {
   if (!UUID_RE.test(conversationId)) throw new Error('invalid conversationId');
   const cmd = resolvedCmd;
   const effectiveTimeout = Number.isInteger(timeoutMs) && timeoutMs >= 5_000 ? timeoutMs : DEFAULT_SEND_TIMEOUT_MS;
-  const res = spawnSync(
-    cmd.file,
-    [...cmd.prefixArgs, 'send-message', conversationId, message],
-    { encoding: 'utf8', shell: false, timeout: effectiveTimeout },
-  );
+  const args = buildSendMessageArgs(cmd.prefixArgs, conversationId, message, sendOptions);
+  let res = spawnSync(cmd.file, args, { encoding: 'utf8', shell: false, timeout: effectiveTimeout });
+  if (
+    res.status !== 0
+    && sendOptions?.asUser
+    && /unknown flag|unrecognized|flag provided but not defined/i.test(String(res.stderr || ''))
+  ) {
+    // Backwards-compatible fallback on older Antigravity binaries lacking --as-user / --model.
+    const plainArgs = buildSendMessageArgs(cmd.prefixArgs, conversationId, message, { asUser: false });
+    res = spawnSync(cmd.file, plainArgs, { encoding: 'utf8', shell: false, timeout: effectiveTimeout });
+  }
   if (res.status !== 0) {
     throw new Error((res.stderr || res.error?.message || `agentapi exited ${res.status}`).trim().split(/\r?\n/)[0]);
   }
@@ -1355,7 +1398,7 @@ export function runGatekeeper(configPath, deps = {}) {
     const sendTimeoutMs = Number.isInteger(config.sendTimeoutMs) && config.sendTimeoutMs >= 5_000
       ? config.sendTimeoutMs
       : DEFAULT_SEND_TIMEOUT_MS;
-    const send = deps.sendMessage ?? ((id, msg) => defaultSendMessage(id, msg, agentApi, sendTimeoutMs));
+    const send = deps.sendMessage ?? ((id, msg, sendOpts) => defaultSendMessage(id, msg, agentApi, sendTimeoutMs, sendOpts));
     const activateBundleId = platform === 'darwin' ? resolveMacAppBundleId(agentApi.file) : '';
     const notify = deps.notify ?? ((t, m, meta = {}) => (
       platform === 'darwin' && !deps.sendMessage
@@ -1453,8 +1496,16 @@ export function runGatekeeper(configPath, deps = {}) {
         continue;
       }
 
+      const poConfig = (config.pos || []).find(
+        (p) => (action.conversationId && p.conversationId === action.conversationId) || p.title === action.title,
+      ) || {};
+      const sendOptions = resolveRecoverySendOptions(action, poConfig, config);
+      if (sendOptions.asUser) {
+        action.recoveryMode = sendOptions.model ? `as-user:${sendOptions.model}` : 'as-user';
+      }
+
       try {
-        send(action.conversationId, action.message);
+        send(action.conversationId, action.message, sendOptions);
         const priorUnansweredSends = Math.max(0, Number(candidateForPo.unansweredSendsSincePlanner ?? 0) || 0);
         committedPoStates[stateKey] = {
           ...candidateForPo,
@@ -1464,7 +1515,8 @@ export function runGatekeeper(configPath, deps = {}) {
           consecutiveSendFailures: 0,
           lastSendFailedAtMs: null,
         };
-        summaryParts.push(`${action.title}: woke (${tags})`);
+        const recoverySuffix = action.recoveryMode ? ` [${action.recoveryMode}]` : '';
+        summaryParts.push(`${action.title}: woke (${tags})${recoverySuffix}`);
       } catch (err) {
         process.stderr.write(`gatekeeper send error (${action.title}): ${err.message}\n`);
         sendFailedTitles.add(action.title);

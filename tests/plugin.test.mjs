@@ -26,6 +26,7 @@ import {
 } from '../plugins/cc-po/skills/product-owner/gatekeeper-core.mjs';
 import {
   applyLiveConversationState,
+  buildSendMessageArgs,
   createConversationServiceClient,
   defaultQueryOpenIssues,
   defaultQueryOpenPrs,
@@ -40,6 +41,7 @@ import {
   resolveBrainDir,
   resolveMacAppBundleId,
   resolvePoConversationId,
+  resolveRecoverySendOptions,
   runGatekeeper,
   RUNNING_MTIME_WINDOW_MS,
   sendMacNotification,
@@ -58,6 +60,8 @@ import { runHook as runSessionStartHook } from '../plugins/cc-po/hooks/session-s
 import { runHook as runClaudeStopFailureHook } from '../plugins/cc-po/hooks/claude-stop-failure.mjs';
 import { runHook as runClaudePreCompactHook } from '../plugins/cc-po/hooks/claude-pre-compact.mjs';
 import { runHook as runClaudeNotifyHook } from '../plugins/cc-po/hooks/claude-notify.mjs';
+import { runHook as runClaudePreToolGuardHook } from '../plugins/cc-po/hooks/claude-pre-tool-guard.mjs';
+import { runHook as runClaudePermissionDeniedHook } from '../plugins/cc-po/hooks/claude-permission-denied.mjs';
 import { evaluateCommandSafety, runHook as runAgyPreToolGuardHook } from '../plugins/cc-po/hooks/agy-pre-tool-guard.mjs';
 import {
   CHECKIN_CAP_BYTES,
@@ -797,9 +801,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.21.2 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.21.2');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.21.2');
+test('the version is 2.22.0 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.22.0');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.22.0');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -4863,4 +4867,126 @@ test('2.21.2 open-issue queries exclude ready-for-prod on Pass 1, sample ready-f
   assert.ok(Buffer.byteLength(skill, 'utf8') <= 18000, 'SKILL.md must stay <= 18 KB');
   assert.match(skill, /-label:ready-for-prod/);
   assert.match(read('README.md'), /### Upgrading to 2\.21\.2/);
+});
+
+// 2.22.0: Claude PreToolUse (if-filtered) & PermissionDenied hooks, Antigravity --as-user/--model recovery,
+// and 2026 model catalog recognition in po-model-advisor.mjs.
+test('2.22.0 Claude PreToolUse/PermissionDenied hooks, agy-gatekeeper --as-user recovery, and 2026 models', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cc-po-2220-'));
+  try {
+    const repoDir = join(dir, 'DOS.AI');
+    mkdirSync(join(repoDir, 'docs'), { recursive: true });
+    writeFileSync(join(repoDir, 'docs', 'product-owner-config.md'), '# PO Config\n', 'utf8');
+
+    // 1) Claude PreToolUse guard denies unpinned gh pr merge and go test -race -count=5 inside CC-PO repos,
+    //    and returns null (fail-open / silent allow) for safe commands or outside CC-PO repos.
+    const denyMerge = runClaudePreToolGuardHook(JSON.stringify({
+      cwd: repoDir,
+      tool_name: 'Bash',
+      tool_input: { command: 'gh pr merge 123 --squash' },
+    }));
+    assert.equal(denyMerge?.hookSpecificOutput?.hookEventName, 'PreToolUse');
+    assert.equal(denyMerge?.hookSpecificOutput?.permissionDecision, 'deny');
+    assert.match(denyMerge?.hookSpecificOutput?.permissionDecisionReason, /--match-head-commit/);
+
+    const denyRace = runClaudePreToolGuardHook(JSON.stringify({
+      cwd: repoDir,
+      tool_name: 'Bash',
+      tool_input: { command: 'go test -race -count=5 ./...' },
+    }));
+    assert.equal(denyRace?.hookSpecificOutput?.permissionDecision, 'deny');
+
+    const allowMerge = runClaudePreToolGuardHook(JSON.stringify({
+      cwd: repoDir,
+      tool_name: 'Bash',
+      tool_input: { command: 'gh pr merge 123 --squash --match-head-commit abcdef0123456789abcdef0123456789abcdef01' },
+    }));
+    assert.equal(allowMerge, null);
+    assert.equal(
+      runClaudePreToolGuardHook(JSON.stringify({
+        cwd: dir, // outside CC-PO repo
+        tool_name: 'Bash',
+        tool_input: { command: 'gh pr merge 123 --squash' },
+      })),
+      null,
+    );
+
+    // 2) Claude PermissionDenied hook logs to capped JSONL and dispatches macOS notification.
+    const deniedLog = join(dir, 'permission-denied.jsonl');
+    const seenAlerts = [];
+    const deniedRes = runClaudePermissionDeniedHook(JSON.stringify({
+      cwd: repoDir,
+      session_id: 'sess-po-1',
+      tool_name: 'Bash',
+      tool_input: { command: 'git push origin dev' },
+      reason: '[External Action] blocked by auto mode',
+    }), {
+      logPath: deniedLog,
+      notify: (raw) => {
+        const parsed = JSON.parse(raw);
+        seenAlerts.push(parsed);
+        return { notified: true, method: 'mock' };
+      },
+    });
+    assert.equal(deniedRes.logged, true);
+    assert.equal(seenAlerts.length, 1);
+    assert.match(seenAlerts[0].title, /CC-PO Auto Mode Denied \(DOS\.AI\)/);
+    assert.match(seenAlerts[0].message, /git push origin dev/);
+    const lines = readFileSync(deniedLog, 'utf8').trim().split('\n');
+    assert.equal(lines.length, 1);
+    assert.equal(JSON.parse(lines[0]).sessionId, 'sess-po-1');
+
+    // 3) Verify hooks/hooks.json registers PreToolUse Bash if-patterns and PermissionDenied.
+    const claudeHooks = JSON.parse(read('plugins/cc-po/hooks/hooks.json'));
+    const bashEntry = claudeHooks.hooks.PreToolUse.find((e) => e.matcher === '^Bash$');
+    assert.ok(bashEntry, 'Claude hooks.json must include ^Bash$ PreToolUse guard');
+    assert.ok(bashEntry.hooks.some((h) => h.if === 'Bash(gh pr merge *)'));
+    assert.ok(bashEntry.hooks.some((h) => h.if === 'Bash(go test *)'));
+    assert.ok(claudeHooks.hooks.PermissionDenied?.length > 0);
+
+    // 4) agy-gatekeeper buildSendMessageArgs & resolveRecoverySendOptions.
+    const poId = '7a7191cb-9410-453a-bcf9-766e15b21dcb';
+    assert.deepEqual(
+      buildSendMessageArgs(['agentapi'], poId, 'hi', { asUser: false }),
+      ['agentapi', 'send-message', poId, 'hi'],
+    );
+    assert.deepEqual(
+      buildSendMessageArgs(['agentapi'], poId, 'unlock', { asUser: true }),
+      ['agentapi', 'send-message', '--as-user', poId, 'unlock'],
+    );
+    assert.deepEqual(
+      buildSendMessageArgs(['agentapi'], poId, 'fallback', { asUser: true, model: 'gemini-4-hydrogen-high' }),
+      ['agentapi', 'send-message', '--as-user', '--model=gemini-4-hydrogen-high', poId, 'fallback'],
+    );
+
+    assert.deepEqual(
+      resolveRecoverySendOptions({ reasons: ['quota-recovery-probe'], lastTurnStatus: 'error', consecutiveUnansweredWakes: 1 }, {}, {}),
+      { asUser: true, model: '' },
+    );
+    assert.deepEqual(
+      resolveRecoverySendOptions(
+        { reasons: ['quota-recovery-probe'], lastTurnStatus: 'quota', consecutiveUnansweredWakes: 2 },
+        { fallbackModel: 'gemini-4-hydrogen-high' },
+        {},
+      ),
+      { asUser: true, model: 'gemini-4-hydrogen-high' },
+    );
+    assert.deepEqual(
+      resolveRecoverySendOptions({ reasons: ['pr-state-changed'], lastTurnStatus: 'ok', consecutiveUnansweredWakes: 0 }, {}, {}),
+      { asUser: false, model: '' },
+    );
+
+    // 5) po-model-advisor recognizes 2026 Antigravity & Claude models cleanly.
+    for (const agyModel of ['gemini-4-hydrogen-xhigh', 'gemini-4-neon-low', 'claude-opus-5-5-high', 'claude-sonnet-5-5-high']) {
+      const cls = classifyModelSpec(agyModel);
+      assert.equal(cls.kind, 'antigravity-id', `${agyModel} must classify as antigravity-id`);
+      assert.equal(cls.stale, false);
+    }
+    const fableCls = classifyModelSpec('fable');
+    assert.equal(fableCls.kind, 'rolling-series');
+    assert.equal(fableCls.stale, false);
+    assert.match(read('README.md'), /### Upgrading to 2\.22\.0/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

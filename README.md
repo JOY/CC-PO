@@ -1096,6 +1096,32 @@ Antigravity.
   popup (rather than pausing silently in plain text) when truly empty or waiting
   on release/roadmap approval.
 
+### Upgrading to 2.22.0
+
+- **Claude Code `PreToolUse` safety guard (`if`-filtered) and `PermissionDenied`
+  audit/alert hook (`plugins/cc-po/hooks/hooks.json`):**
+  - Ports the 0-token safety guard (`hooks/claude-pre-tool-guard.mjs`) to Claude
+    Code `Bash` tool calls using conditional `if` matchers (`Bash(gh pr merge *)`
+    and `Bash(go test *)`) for 0 ms overhead on unrelated commands — enforcing
+    `--match-head-commit` on PR merges and blocking local `go test -race` +
+    `-count > 1` loops across Claude Desktop and Projects Local Threads.
+  - Adds `PermissionDenied` (`hooks/claude-permission-denied.mjs`) to log
+    Auto-mode denials to `~/.claude/po-state/permission-denied.jsonl` (capped at
+    200 entries) and alert the owner on macOS so POs never stall silently on an
+    unexpected classifier block.
+- **Antigravity `agy-gatekeeper.mjs` `--as-user` / `--model` recovery:**
+  - When `quota-recovery-probe` fires on a hard-errored PO
+    (`lastTurnStatus === 'error'`), `agy-gatekeeper.mjs` sends the probe with
+    `agentapi send-message --as-user` (falling back cleanly on older binaries) to
+    unlock hard-errored conversations automatically without manual chat nudges.
+  - When a PO is stuck on `quota` (`consecutiveUnansweredWakes >= 1`) and
+    `fallbackModel` / `recoveryFallbackModel` is configured, sends
+    `--as-user --model=<fallbackModel>` automatically.
+- **2026 model catalog update (`po-model-advisor.mjs`):** Adds recognition for
+  `gemini-4-neon-low`, `gemini-4-carbon-high`, `gemini-4-hydrogen-low/medium/xhigh`,
+  `claude-sonnet-5-5-high`, `claude-opus-5-5-high`, and rolling
+  aliases `fable` / `best`.
+
 ## License
 
 [MIT](LICENSE)

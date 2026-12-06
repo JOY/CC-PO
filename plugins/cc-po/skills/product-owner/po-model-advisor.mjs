@@ -59,7 +59,7 @@ export const ROLE_DEFAULTS = Object.freeze({
   }),
 });
 
-const ROLLING_SERIES_RE = /^(opus|sonnet|haiku|default|inherit)(\[[a-z0-9]+\])?$/i;
+const ROLLING_SERIES_RE = /^(opus|sonnet|haiku|fable|best|default|inherit)(\[[a-z0-9]+\])?$/i;
 const FAMILY_ALIAS_RE = /^family:([a-z0-9][a-z0-9._[\]-]*)$/i;
 const ANTIGRAVITY_MODELS = new Set([
   'flash_lite',
@@ -68,15 +68,22 @@ const ANTIGRAVITY_MODELS = new Set([
   'gemini-pro-orchestrator',
   'gemini-pro-orchestrator-argon',
   'gemini-pro-orchestrator-neon',
+  'gemini-4-neon-low',
   'gemini-4-neon-medium',
   'gemini-4-neon-high',
   'gemini-4-neon-xhigh',
+  'gemini-4-carbon-high',
+  'gemini-4-hydrogen-low',
+  'gemini-4-hydrogen-medium',
   'gemini-4-hydrogen-high',
+  'gemini-4-hydrogen-xhigh',
+  'claude-sonnet-5-5-high',
+  'claude-opus-5-5-high',
 ]);
 
 // Matches pinned vendor snapshots such as claude-haiku-5-5, claude-sonnet-4-5,
 // claude-opus-4-6-20260501, claude-3-5-sonnet-20241022, or dated snapshots.
-const CLAUDE_SERIES_SNAPSHOT_RE = /^claude-(opus|sonnet|haiku)-\d+(?:[.-]\d+)+(?:-\d{8})?(?:\[[a-z0-9]+\])?$/i;
+const CLAUDE_SERIES_SNAPSHOT_RE = /^claude-(opus|sonnet|haiku|fable)-\d+(?:[.-]\d+)+(?:-\d{8})?(?:\[[a-z0-9]+\])?$/i;
 const CLAUDE_LEGACY_SNAPSHOT_RE = /^claude-\d+(?:[.-]\d+)-(opus|sonnet|haiku)(?:-\d{8})?(?:\[[a-z0-9]+\])?$/i;
 const DATED_SNAPSHOT_RE = /-\d{8}(?:\[[a-z0-9]+\])?$|\b\d{4}-\d{2}-\d{2}$/;
 

@@ -1,5 +1,5 @@
 {
-  "description": "CC-PO Product Owner advisory, session-start, pre-compact, check-in cap, stop-failure, and notification hooks for Claude Code",
+  "description": "CC-PO Product Owner advisory, safety guard, session-start, pre-compact, check-in cap, stop-failure, permission-denied, and notification hooks for Claude Code",
   "hooks": {
     "PreToolUse": [
       {
@@ -9,6 +9,23 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-start-session.mjs\"",
             "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "^Bash$",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(gh pr merge *)",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/claude-pre-tool-guard.mjs\"",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "if": "Bash(go test *)",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/claude-pre-tool-guard.mjs\"",
+            "timeout": 5
           }
         ]
       }
@@ -65,6 +82,17 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/claude-notify.mjs\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PermissionDenied": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/claude-permission-denied.mjs\"",
             "timeout": 5
           }
         ]
