@@ -3,7 +3,7 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "node ./hooks/session-start-po.mjs",
+        "command": "sh ./hooks/run-node-hook.sh ./hooks/session-start-po.mjs",
         "timeout": 5
       }
     ]
@@ -15,7 +15,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ./hooks/agy-pre-tool-guard.mjs",
+            "command": "sh ./hooks/run-node-hook.sh ./hooks/agy-pre-tool-guard.mjs",
             "timeout": 5
           }
         ]
@@ -29,7 +29,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ./hooks/post-checkin-cap.mjs",
+            "command": "sh ./hooks/run-node-hook.sh ./hooks/post-checkin-cap.mjs",
             "timeout": 5
           }
         ]
@@ -40,7 +40,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "node ./hooks/agy-turn-status.mjs",
+        "command": "sh ./hooks/run-node-hook.sh ./hooks/agy-turn-status.mjs",
         "timeout": 5
       }
     ]

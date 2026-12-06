@@ -801,9 +801,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.22.0 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.22.0');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.22.0');
+test('the version is 2.22.1 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.22.1');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.22.1');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -1516,13 +1516,13 @@ test('2.17.0-2.18.0 rolling series config, po-model-advisor, and Claude + Antigr
   assert.ok(Array.isArray(agyHooksCfg['cc-po-checkin-cap']?.PostToolUse) && agyHooksCfg['cc-po-checkin-cap'].PostToolUse.length === 1);
   assert.match(agyHooksCfg['cc-po-checkin-cap'].PostToolUse[0].matcher, /write_file.*edit_file/);
   assert.equal(agyHooksCfg['cc-po-checkin-cap'].PostToolUse[0].hooks[0].type, 'command');
-  assert.equal(agyHooksCfg['cc-po-checkin-cap'].PostToolUse[0].hooks[0].command, 'node ./hooks/post-checkin-cap.mjs');
+  assert.match(agyHooksCfg['cc-po-checkin-cap'].PostToolUse[0].hooks[0].command, /\.\/hooks\/post-checkin-cap\.mjs$/);
   assert.ok(agyHooksCfg['cc-po-checkin-cap'].PostToolUse[0].hooks[0].timeout > 0);
   assert.equal(agyHooksCfg['cc-po-turn-status']?.PostInvocation, undefined, 'PostInvocation must not be registered in root hooks.json');
   const stopHandlers = agyHooksCfg['cc-po-turn-status']?.Stop;
   assert.ok(Array.isArray(stopHandlers) && stopHandlers.length === 1, 'missing Stop handler');
   assert.equal(stopHandlers[0].type, 'command');
-  assert.equal(stopHandlers[0].command, 'node ./hooks/agy-turn-status.mjs');
+  assert.match(stopHandlers[0].command, /\.\/hooks\/agy-turn-status\.mjs$/);
   assert.ok(stopHandlers[0].timeout > 0);
 
   const hooksCfg = JSON.parse(read('plugins/cc-po/hooks/hooks.json'));
@@ -4989,4 +4989,83 @@ test('2.22.0 Claude PreToolUse/PermissionDenied hooks, agy-gatekeeper --as-user 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// 2.22.1: --as-user unlocks unanswered probes even when Stop recorded status="ok" (Error Unknown),
+// and run-node-hook.sh resolves node under minimal GUI PATH (/usr/bin:/bin) and fails open if absent.
+test('2.22.1 --as-user unlocks unanswered status=ok probes and run-node-hook.sh handles minimal PATH fail-open', () => {
+  // 1) Gateway PO scenario: Error Unknown crash left turn-status="ok", 1+ unanswered wakes -> MUST send --as-user.
+  assert.deepEqual(
+    resolveRecoverySendOptions({ reasons: ['quota-recovery-probe'], lastTurnStatus: 'ok', consecutiveUnansweredWakes: 1 }, {}, {}),
+    { asUser: true, model: '' },
+  );
+  assert.deepEqual(
+    resolveRecoverySendOptions({ reasons: ['quota-recovery-probe'], lastTurnStatus: null, consecutiveUnansweredWakes: 7 }, {}, {}),
+    { asUser: true, model: '' },
+  );
+  // Quota probe with 0 unanswered wakes (e.g. subagent-only quota) stays standard SYSTEM_MESSAGE.
+  assert.deepEqual(
+    resolveRecoverySendOptions({ reasons: ['quota-recovery-probe'], lastTurnStatus: 'ok', consecutiveUnansweredWakes: 0 }, {}, {}),
+    { asUser: false, model: '' },
+  );
+  // Opt-out recoveryAsUserOnError: false disables --as-user for non-quota error/unanswered probes.
+  assert.deepEqual(
+    resolveRecoverySendOptions(
+      { reasons: ['quota-recovery-probe'], lastTurnStatus: 'ok', consecutiveUnansweredWakes: 2 },
+      {},
+      { recoveryAsUserOnError: false },
+    ),
+    { asUser: false, model: '' },
+  );
+
+  // 2) Root hooks.json uses sh ./hooks/run-node-hook.sh for all 4 Antigravity hooks.
+  const agyHooks = JSON.parse(read('plugins/cc-po/hooks.json'));
+  assert.match(agyHooks['cc-po-session-start'].SessionStart[0].command, /^sh \.\/hooks\/run-node-hook\.sh \.\/hooks\/session-start-po\.mjs$/);
+  assert.match(agyHooks['cc-po-pre-tool-guard'].PreToolUse[0].hooks[0].command, /^sh \.\/hooks\/run-node-hook\.sh \.\/hooks\/agy-pre-tool-guard\.mjs$/);
+  assert.match(agyHooks['cc-po-checkin-cap'].PostToolUse[0].hooks[0].command, /^sh \.\/hooks\/run-node-hook\.sh \.\/hooks\/post-checkin-cap\.mjs$/);
+  assert.match(agyHooks['cc-po-turn-status'].Stop[0].command, /^sh \.\/hooks\/run-node-hook\.sh \.\/hooks\/agy-turn-status\.mjs$/);
+
+  // 3) Live execution of run-node-hook.sh under minimal PATH (/usr/bin:/bin) and missing HOME node:
+  //    must NEVER exit 127; resolves host node when present or fails open with {"decision":"allow"}.
+  if (process.platform !== 'win32') {
+    const pluginRoot = join(root, 'plugins/cc-po');
+    const dir = mkdtempSync(join(tmpdir(), 'cc-po-2221-'));
+    try {
+      const repoDir = join(dir, 'DOS.AI');
+      mkdirSync(join(repoDir, 'docs'), { recursive: true });
+      writeFileSync(join(repoDir, 'docs', 'product-owner-config.md'), '# PO Config\n', 'utf8');
+
+      // With real HOME + minimal PATH=/usr/bin:/bin: resolves node and runs agy-pre-tool-guard.mjs properly.
+      const resMinimalPath = spawnSync(
+        '/bin/sh',
+        ['./hooks/run-node-hook.sh', './hooks/agy-pre-tool-guard.mjs'],
+        {
+          cwd: pluginRoot,
+          env: { PATH: '/usr/bin:/bin', HOME: process.env.HOME || '' },
+          input: JSON.stringify({ cwd: repoDir, toolCall: { name: 'run_command', args: { CommandLine: 'gh pr merge 10 --squash' } } }),
+          encoding: 'utf8',
+        },
+      );
+      assert.equal(resMinimalPath.status, 0, `wrapper must exit 0 under minimal PATH, stderr=${resMinimalPath.stderr}`);
+      const parsedMin = JSON.parse(resMinimalPath.stdout.trim());
+      assert.ok(parsedMin.decision === 'deny' || parsedMin.decision === 'allow');
+
+      // With empty PATH + fake HOME (no node anywhere except maybe /opt/homebrew or /usr/local): must still exit 0 & valid JSON.
+      const resMissing = spawnSync(
+        '/bin/sh',
+        ['./hooks/run-node-hook.sh', './hooks/agy-pre-tool-guard.mjs'],
+        {
+          cwd: pluginRoot,
+          env: { PATH: '/usr/bin:/bin', HOME: dir },
+          input: JSON.stringify({ cwd: dir, toolCall: { name: 'run_command', args: { CommandLine: 'echo hi' } } }),
+          encoding: 'utf8',
+        },
+      );
+      assert.equal(resMissing.status, 0, `wrapper must fail open (exit 0), stderr=${resMissing.stderr}`);
+      assert.equal(JSON.parse(resMissing.stdout.trim()).decision, 'allow');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  assert.match(read('README.md'), /### Upgrading to 2\.22\.1/);
 });
