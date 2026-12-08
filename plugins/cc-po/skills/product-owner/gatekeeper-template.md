@@ -155,7 +155,7 @@ Steps:
    <idle sub-sessions> is the non-archived sessions whose `startedBy` is this PO's session id, that are not running and have had no activity for more than <active minutes> minutes, each with its title and how long it has been idle, or "none".
    When reason (a) holds add: "Machine boot <boot time>, app start <app start time>. A restart stopped your process and your sub-sessions. Tell <owner> in <language> on the first line that you are back and how long you were away, recreate any one-shot you had pending, and resume every linked sub-session (list_sessions linked) that had pending work."
 7. Write one line: what you saw, and whom you woke and why.
-8. Archive this run's own session, so gatekeeper runs do not pile up in the sidebar. Call `mcp__ccd_session_mgmt__archive_session` with session_id "self" and reason "gatekeeper run finished". This ends the run. If the app does not archive it, stop here: a PO archives finished runs at its check-ins.
+8. Archive stale gatekeeper runs and self, so failed/limit-hit or finished gatekeeper runs do not pile up in the sidebar. First, for any older non-running session from step 1 whose title starts with `PO gatekeeper (<owner/repo>)` and whose `lastActivityAt` is at least 5 minutes before <now> (never a PO session, max 10), call `mcp__ccd_session_mgmt__archive_session` with its session id and reason "stale failed gatekeeper run cleanup". Then call `mcp__ccd_session_mgmt__archive_session` with session_id "self" and reason "gatekeeper run finished". This ends the run. If the app does not archive it, stop here: a PO archives finished runs at its check-ins.
 
 If a tool call fails (for example a usage limit), write the error in one line and still try step 8. The next scheduled run will try again.
 
@@ -253,8 +253,11 @@ Steps:
 4. For each item in `wakeList`, send ONE message with
    `mcp__ccd_session_mgmt__send_message` (fallback `SendMessage`) using its
    `sessionId` and `message`.
-5. Call `mcp__ccd_session_mgmt__archive_session` with session_id "self" and
-   reason "gatekeeper run finished".
+5. For each item in `staleGatekeeperSessions` (if any), call
+   `mcp__ccd_session_mgmt__archive_session` with its `sessionId` and reason
+   "stale failed gatekeeper run cleanup". Then call
+   `mcp__ccd_session_mgmt__archive_session` with session_id "self" and reason
+   "gatekeeper run finished".
 
 If the evaluator command is unavailable on this machine, fall back to the
 stateless read-only prompt above using <heartbeat active minutes> (active) and

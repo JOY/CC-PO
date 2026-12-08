@@ -48,6 +48,7 @@ import {
 } from '../plugins/cc-po/skills/product-owner/agy-gatekeeper.mjs';
 import {
   evaluateClaudeGatekeeper,
+  findStaleGatekeeperSessions,
   parseClaudeEvalArgs,
   queryClaudeOpenIssues,
   queryClaudeOpenPrs,
@@ -801,9 +802,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.22.2 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.22.2');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.22.2');
+test('the version is 2.22.3 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.22.3');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.22.3');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -5172,4 +5173,45 @@ test('2.22.2 one-shot 60m empty-brainstorm wake on active->empty transition, the
   assert.match(claudeEmpty.wakeList[0].reasons[0], /^safety-heartbeat \(empty-brainstorm, 65m\)$/);
   assert.match(claudeEmpty.wakeList[0].message, /you MUST call AskUserQuestion/);
   assert.match(read('README.md'), /### Upgrading to 2\.22\.2/);
+});
+
+// 2.22.3: Stale/limit-hit Claude Desktop gatekeeper sessions are surfaced in staleGatekeeperSessions
+// (strictly non-running, exact repo prefix, idle >= 5m, never a PO or PO sub-session) for automatic cleanup.
+test('2.22.3 claude-gatekeeper-eval surfaces stale failed gatekeeper runs safely and template documents cleanup', () => {
+  const nowMs = Date.parse('2026-12-09T01:20:00Z');
+  const sessions = [
+    { id: 'po-1', title: 'Gateway Product Owner', isRunning: false, lastActivityAt: '2026-12-09T01:00:00Z' },
+    { id: 'sub-1', title: 'PO gatekeeper (DOS/DOS.AI) helper', isRunning: false, startedBy: 'po-1', lastActivityAt: '2026-12-08T00:00:00Z' },
+    { id: 'gk-self', title: 'PO gatekeeper (DOS/DOS.AI) — đánh thức PO', isRunning: true, lastActivityAt: '2026-12-09T01:19:50Z' },
+    { id: 'gk-fresh', title: 'PO gatekeeper (DOS/DOS.AI) — đánh thức PO', isRunning: false, lastActivityAt: '2026-12-09T01:18:00Z' },
+    { id: 'gk-stale-old', title: 'PO gatekeeper (DOS/DOS.AI) — đánh thức PO', isRunning: false, lastActivityAt: '2026-12-07T00:00:00Z' },
+    { id: 'gk-stale-mid', title: 'PO gatekeeper (DOS/DOS.AI) — đánh thức PO', isRunning: false, lastActivityAt: '2026-12-09T00:15:00Z' },
+    { id: 'gk-other-repo', title: 'PO gatekeeper (DOS/Ludy) — đánh thức PO', isRunning: false, lastActivityAt: '2026-12-07T00:00:00Z' },
+  ];
+  const res = evaluateClaudeGatekeeper({
+    repo: 'DOS/DOS.AI',
+    pos: [{ title: 'Gateway Product Owner', label: 'line:api-gateway' }],
+    sessions,
+    openPrs: [],
+    openIssues: [],
+    nowMs,
+  });
+  assert.deepEqual(
+    res.staleGatekeeperSessions.map((s) => s.sessionId),
+    ['gk-stale-old', 'gk-stale-mid'],
+    'must include only older non-running gatekeeper sessions of DOS/DOS.AI, oldest first',
+  );
+  // Direct helper cap test (> 10 stale sessions capped at 10).
+  const many = Array.from({ length: 15 }, (_, i) => ({
+    id: `gk-${i}`,
+    title: 'PO gatekeeper (DOS/DOS.AI)',
+    isRunning: false,
+    lastActivityMs: nowMs - (10 + i) * 60_000,
+  }));
+  assert.equal(findStaleGatekeeperSessions(many, { repo: 'DOS/DOS.AI', nowMs }).length, 10);
+
+  const tpl = read('plugins/cc-po/skills/product-owner/gatekeeper-template.md');
+  assert.match(tpl, /staleGatekeeperSessions/);
+  assert.match(tpl, /stale failed gatekeeper run cleanup/);
+  assert.match(read('README.md'), /### Upgrading to 2\.22\.3/);
 });
