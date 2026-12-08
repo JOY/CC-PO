@@ -1152,6 +1152,18 @@ Antigravity.
   pending `owner-action` sign-offs). Once sent, the line drops cleanly to the
   720m `idle` tier until new work arrives.
 
+### Upgrading to 2.22.3
+
+- **Auto-cleanup of stale/limit-hit Claude Desktop gatekeeper sessions
+  (`claude-gatekeeper-eval.mjs` + `gatekeeper-template.md`):**
+  When a Claude Desktop scheduled gatekeeper run hits a 5-hour usage limit and
+  fails before self-archiving (`A run failed; not retried`), subsequent healthy
+  runs now emit `staleGatekeeperSessions` (strictly filtered to non-running
+  sessions titled `PO gatekeeper (<owner/repo>)...`, idle `>= 5` minutes, never
+  matching any PO or PO sub-session, capped at 10 per run) and archive them
+  before self-archiving so orphaned "Retry" gatekeeper sessions never pile up in
+  the sidebar.
+
 ## License
 
 [MIT](LICENSE)

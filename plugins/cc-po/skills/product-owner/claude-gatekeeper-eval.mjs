@@ -379,6 +379,40 @@ function readClaudeTurnStatus(sessionId, { turnStatusDir = '', env = process.env
   }
 }
 
+const STALE_GATEKEEPER_MIN_IDLE_MS = 5 * 60_000;
+const STALE_GATEKEEPER_MAX_BATCH = 10;
+
+export function findStaleGatekeeperSessions(activeSessions, {
+  repo = '',
+  poSessionIds = new Set(),
+  poTitles = new Set(),
+  nowMs = Date.now(),
+  minIdleMs = STALE_GATEKEEPER_MIN_IDLE_MS,
+  maxBatch = STALE_GATEKEEPER_MAX_BATCH,
+} = {}) {
+  if (!Array.isArray(activeSessions) || !repo) return [];
+  const prefix = `po gatekeeper (${String(repo).toLowerCase()})`;
+  const stale = [];
+  for (const s of activeSessions) {
+    if (!s || !s.id || s.isRunning) continue;
+    if (poSessionIds.has(s.id)) continue;
+    if (s.startedBy && poSessionIds.has(s.startedBy)) continue;
+    const title = String(s.title || '').trim();
+    if (!title || poTitles.has(title)) continue;
+    if (!title.toLowerCase().startsWith(prefix)) continue;
+    const lastMs = typeof s.lastActivityMs === 'number' && s.lastActivityMs > 0 ? s.lastActivityMs : 0;
+    const idleMs = lastMs > 0 ? (nowMs - lastMs) : minIdleMs;
+    if (idleMs < minIdleMs) continue;
+    stale.push({
+      sessionId: s.id,
+      title,
+      idleMinutes: Math.max(0, Math.floor(idleMs / 60_000)),
+    });
+  }
+  stale.sort((a, b) => b.idleMinutes - a.idleMinutes);
+  return stale.slice(0, maxBatch);
+}
+
 export function evaluateClaudeGatekeeper({
   repo,
   pos = [],
@@ -554,6 +588,14 @@ export function evaluateClaudeGatekeeper({
     };
   }
 
+  const poTitles = new Set((pos ?? []).map((p) => cleanTitle(p?.title)).filter(Boolean));
+  const staleGatekeeperSessions = findStaleGatekeeperSessions(activeSessions, {
+    repo,
+    poSessionIds,
+    poTitles,
+    nowMs,
+  });
+
   return {
     ok: true,
     repo,
@@ -561,6 +603,7 @@ export function evaluateClaudeGatekeeper({
     restartTimes,
     wakeList,
     skipped,
+    staleGatekeeperSessions,
     nextPoStates,
   };
 }
