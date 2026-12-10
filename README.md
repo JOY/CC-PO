@@ -1164,6 +1164,34 @@ Antigravity.
   before self-archiving so orphaned "Retry" gatekeeper sessions never pile up in
   the sidebar.
 
+### Upgrading to 2.23.0
+
+- **Antigravity Agent Plugins 1.1.0 standardization (`plugin.json` +
+  `claude-agents/`):**
+  Added `"$schema": "https://antigravity.google/schemas/v1/plugin.json"` to
+  `plugins/cc-po/plugin.json` and moved the Claude-specific subagent profiles
+  (`po-explorer.md`, `po-reviewer.md`, `po-security-reviewer.md` using
+  `haiku`/`sonnet`/`opus`) to `plugins/cc-po/claude-agents/` referenced from
+  `plugins/cc-po/.claude-plugin/plugin.json` (`"agents"`), with valid YAML array
+  `tools: [Read, Grep, Glob, Bash]`. Both `agy plugin validate` and
+  `claude plugin validate` now pass with zero errors.
+- **Experimental Claude Code Mods module (`plugins/cc-po/hooks/po-mod.mjs` via
+  `hooks/hooks.json` `"modules": ["./po-mod.mjs"]`):**
+  Activates strictly inside CC-PO repositories (`docs/product-owner-config.md`)
+  with zero `node:*` imports and zero overhead outside PO repos:
+  - **0-token Live Status Bar (`$.ui.status`)** refreshed every 3 minutes with
+    open PR counts (clean/dirty/draft), Mod Gatekeeper state, and 5h/7d rate
+    limit usage (`$.session.usage()`).
+  - **`/po-status`** (`immediate: true`, `isTextDisplayOnly: true`): instant
+    0-token digest of open PRs, git worktrees, rate limits, and Mod Gatekeeper
+    state without adding tokens to the model context.
+  - **`/po-gatekeeper [status|on|off|run|register <line>]`** (default **OFF**,
+    opt-in per repo via `$.store`): experimental 0-token 10-minute Mod
+    Gatekeeper running `claude-gatekeeper-eval.mjs` via `$.process.run` and
+    delivering wakes via `$.session.send({ to: { sessionId }, text })`. Pause
+    the legacy Desktop Scheduled Task for a repo before turning `/po-gatekeeper
+    on` to avoid double-waking.
+
 ## License
 
 [MIT](LICENSE)

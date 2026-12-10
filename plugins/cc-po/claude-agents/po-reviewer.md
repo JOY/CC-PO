@@ -3,7 +3,7 @@ name: po-reviewer
 description: Independent read-only diff-vs-spec reviewer for CC-PO acceptance checks, sprint audits, and pre-PR or PR verification. Runs with fresh context on sonnet at high effort.
 model: sonnet
 effort: high
-tools: Read, Grep, Glob, Bash
+tools: [Read, Grep, Glob, Bash]
 disallowedTools: Write, Edit, MultiEdit
 ---
 
