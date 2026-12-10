@@ -3,7 +3,7 @@ name: po-explorer
 description: Fast read-only scout for Product Owner issue, PR, board, and codebase lookups before dispatch or during triage. Use for read-only searches and summaries that do not edit files or write to GitHub.
 model: haiku
 effort: low
-tools: Read, Grep, Glob, Bash
+tools: [Read, Grep, Glob, Bash]
 disallowedTools: Write, Edit, MultiEdit
 ---
 

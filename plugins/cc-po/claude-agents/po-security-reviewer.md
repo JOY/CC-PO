@@ -3,7 +3,7 @@ name: po-security-reviewer
 description: Flagship-tier independent read-only reviewer for auth, billing, RLS, secrets, shared-core, and Production runbook gates. Runs on opus at high effort.
 model: opus
 effort: high
-tools: Read, Grep, Glob, Bash
+tools: [Read, Grep, Glob, Bash]
 disallowedTools: Write, Edit, MultiEdit
 ---
 

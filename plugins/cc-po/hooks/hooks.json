@@ -1,5 +1,8 @@
 {
-  "description": "CC-PO Product Owner advisory, safety guard, session-start, pre-compact, check-in cap, stop-failure, permission-denied, and notification hooks for Claude Code",
+  "description": "CC-PO Product Owner advisory, safety guard, session-start, pre-compact, check-in cap, stop-failure, permission-denied, notification hooks, and experimental Mods module for Claude Code",
+  "modules": [
+    "./po-mod.mjs"
+  ],
   "hooks": {
     "PreToolUse": [
       {
