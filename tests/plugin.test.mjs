@@ -28,6 +28,7 @@ import {
   applyLiveConversationState,
   buildSendMessageArgs,
   createConversationServiceClient,
+  DEFAULT_AGY_SUB_SESSIONS_NORMAL,
   defaultQueryOpenIssues,
   defaultQueryOpenPrs,
   evaluateGatekeeper,
@@ -813,9 +814,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.23.0 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.23.0');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.23.0');
+test('the version is 2.24.0 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.24.0');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.24.0');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -5433,4 +5434,98 @@ test('2.23.0 Agent Plugins 1.1.0 schema, claude-agents wiring, and experimental 
   assert.equal(po.getDisposed(), 2);
   assert.equal(po.statuses.at(-1), undefined);
   assert.match(read('README.md'), /### Upgrading to 2\.23\.0/);
+});
+
+// 2.24.0: Runtime-aware sub-session ceiling (Antigravity defaults to 5; Claude Code stays 3).
+test('2.24.0 Antigravity gatekeeper defaults to 5 concurrent sub-sessions while Claude stays 3', () => {
+  assert.equal(DEFAULT_AGY_SUB_SESSIONS_NORMAL, 5);
+
+  const nowMs = Date.parse('2026-12-11T15:00:00Z');
+  const poId = 'aaaaaaaa-1111-2222-3333-444444444444';
+  const makeSubs = (n) => Array.from({ length: n }, (_, i) => ({
+    conversationId: `bbbbbbbb-1111-2222-3333-44444444440${i}`,
+    role: `#${100 + i} task`,
+    isRunning: true,
+    lastActivityMs: nowMs - 2 * 60_000,
+    lastPlannerMs: nowMs - 2 * 60_000,
+  }));
+  const dispatchableIssue = {
+    number: 999,
+    state: 'OPEN',
+    labels: [{ name: 'line:core' }],
+    updatedAt: '2026-12-11T14:58:00Z',
+    comments: [],
+  };
+
+  // With 3 active sub-sessions on Antigravity (default 5), there are still 2 free slots,
+  // so a new dispatchable issue triggers a wake; with 5 active sub-sessions, slots are full.
+  const agy3 = evaluateGatekeeper({
+    config: {
+      repo: 'example/repo',
+      owner: 'JOY',
+      language: 'Vietnamese',
+      pos: [{ title: 'Core PO', conversationId: poId, label: 'line:core' }],
+    },
+    poInspections: new Map([
+      ['Core PO', {
+        po: { conversationId: poId, isRunning: false, lastActivityMs: nowMs - 10 * 60_000, lastPlannerMs: nowMs - 10 * 60_000 },
+        subSessions: makeSubs(3),
+      }],
+    ]),
+    restartTimes: { bootTime: '', appStartTime: '' },
+    openPrs: [],
+    openIssues: [dispatchableIssue],
+    prevState: { poStates: { [poId]: { prFingerprints: {}, issueFingerprints: {}, wakePromptVersion: WAKE_PROMPT_VERSION } } },
+    nowMs,
+  });
+  assert.equal(agy3.actions.length, 1);
+  assert.ok(!agy3.actions[0].skipped, 'Antigravity PO with 3/5 active sub-sessions should wake for a new dispatchable issue');
+  assert.deepEqual(agy3.actions[0].reasons, ['issue-dispatchable-or-owner-reply']);
+
+  const agy5 = evaluateGatekeeper({
+    config: {
+      repo: 'example/repo',
+      owner: 'JOY',
+      language: 'Vietnamese',
+      pos: [{ title: 'Core PO', conversationId: poId, label: 'line:core' }],
+    },
+    poInspections: new Map([
+      ['Core PO', {
+        po: { conversationId: poId, isRunning: false, lastActivityMs: nowMs - 10 * 60_000, lastPlannerMs: nowMs - 10 * 60_000 },
+        subSessions: makeSubs(5),
+      }],
+    ]),
+    restartTimes: { bootTime: '', appStartTime: '' },
+    openPrs: [],
+    openIssues: [dispatchableIssue],
+    prevState: { poStates: { [poId]: { prFingerprints: {}, issueFingerprints: {}, wakePromptVersion: WAKE_PROMPT_VERSION } } },
+    nowMs,
+  });
+  assert.equal(agy5.actions.length, 1);
+  assert.equal(agy5.actions[0].skipped, 'no-reason', 'Antigravity PO with 5/5 active sub-sessions has full slots');
+
+  // Claude Code evaluator stays capped at 3 concurrent sub-sessions by default.
+  const claude3 = evaluateClaudeGatekeeper({
+    repo: 'example/repo',
+    pos: [{ title: 'Core PO', label: 'line:core' }],
+    sessions: [
+      { id: 'po-1', title: 'Core PO', isRunning: false, lastActivityAt: new Date(nowMs - 10 * 60_000).toISOString() },
+      { id: 's-1', title: '#100 a', startedBy: 'po-1', isRunning: true, lastActivityAt: new Date(nowMs - 2 * 60_000).toISOString() },
+      { id: 's-2', title: '#101 b', startedBy: 'po-1', isRunning: true, lastActivityAt: new Date(nowMs - 2 * 60_000).toISOString() },
+      { id: 's-3', title: '#102 c', startedBy: 'po-1', isRunning: true, lastActivityAt: new Date(nowMs - 2 * 60_000).toISOString() },
+    ],
+    openPrs: [],
+    openIssues: [dispatchableIssue],
+    prevState: { poStates: { 'po-1': { prFingerprints: {}, issueFingerprints: {}, wakePromptVersion: WAKE_PROMPT_VERSION } } },
+    nowMs,
+  });
+  assert.equal(claude3.wakeList.length, 0, 'Claude PO with 3/3 active sub-sessions stays capped at 3');
+  assert.equal(claude3.skipped[0]?.reason, 'no-reason');
+
+  // Config checker accepts per-runtime parenthesized notes cleanly.
+  const perRuntimeCfg = minimal
+    .replace('- project_number: 1', '- project_number: 1\n- sub_sessions_normal: 3 (Antigravity: 5)\n- sub_sessions_max: 3 (Antigravity: 5)');
+  assert.deepEqual(checkConfig(perRuntimeCfg), { errors: [], warnings: [] });
+  assert.match(read('plugins/cc-po/rules/AGENTS.md'), /Up to 5 concurrent sub-sessions on Antigravity \(Claude stays 3\)/);
+  assert.match(read('README.md'), /### Upgrading to 2\.24\.0/);
 });

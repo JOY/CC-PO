@@ -1192,6 +1192,21 @@ Antigravity.
     the legacy Desktop Scheduled Task for a repo before turning `/po-gatekeeper
     on` to avoid double-waking.
 
+### Upgrading to 2.24.0
+
+- **Per-runtime sub-session ceiling (Antigravity `5` vs Claude Code `3`):**
+  - `agy-gatekeeper.mjs` now exports and defaults to
+    `DEFAULT_AGY_SUB_SESSIONS_NORMAL = 5`, so Antigravity POs with multi-account
+    profiles automatically fill up to **5 concurrent sub-sessions** (`normal: 5`,
+    `max: 5`, unless a repository specifies a lower hardware/worktree cap).
+  - Claude Code POs stay capped at **3 concurrent sub-sessions** (`normal: 3`,
+    `max: 3`, `DEFAULT_SUB_SESSIONS_NORMAL = 3` in `claude-gatekeeper-eval.mjs`)
+    to preserve Claude usage limits.
+  - Updated `rules/AGENTS.md`, `SKILL.md`, `references/antigravity-host.md`,
+    `config-schema.md`, and `sample-config.md` to document the
+    `sub_sessions_normal: 3 (Antigravity: 5)` /
+    `sub_sessions_max: 3 (Antigravity: 5)` multi-runtime convention.
+
 ## License
 
 [MIT](LICENSE)

@@ -48,6 +48,7 @@ import {
 } from './gatekeeper-core.mjs';
 
 export { expandHome, inferProfileName };
+export const DEFAULT_AGY_SUB_SESSIONS_NORMAL = 5;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const BARE_UUID_GLOBAL_RE = /(?<![A-Za-z0-9_-])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![A-Za-z0-9_-])/gi;
@@ -406,7 +407,7 @@ function buildWakeMessage({ po, config, evalResult, restartTimes, nowIso, useMul
     dispatchableBacklogNumbers = [],
     readyForProdIssueNumbers = [],
     untriagedIssueNumbers = [],
-    subSessionsNormal = 3,
+    subSessionsNormal = DEFAULT_AGY_SUB_SESSIONS_NORMAL,
     activeSubCount = 0,
     idleSubs,
     restartAfterActivity,
@@ -533,7 +534,10 @@ export function evaluateGatekeeper({
       openPrs,
       openIssues,
       prevPoState,
-      config,
+      config: {
+        ...config,
+        subSessionsNormal: config?.subSessionsNormal ?? po?.subSessionsNormal ?? DEFAULT_AGY_SUB_SESSIONS_NORMAL,
+      },
       nowMs,
       multiSignal: useMultiSignal,
       includeUntriaged,

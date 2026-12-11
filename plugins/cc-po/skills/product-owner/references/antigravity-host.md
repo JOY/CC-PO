@@ -20,6 +20,17 @@ GitHub protocol.
   worktree from `origin/<integration_branch>` before any edit and remove it
   after merging. Reserve `agentapi new-conversation` for top-level PO chats
   only.
+- **Sub-session slot ceiling (Antigravity 5 vs Claude 3):** Because the owner
+  runs several Antigravity accounts, an Antigravity PO keeps **5 concurrent
+  sub-sessions** (`normal: 5`, `max: 5`; the sidecar default is
+  `DEFAULT_AGY_SUB_SESSIONS_NORMAL = 5` in `agy-gatekeeper.mjs`) even when
+  `docs/product-owner-config.md` writes a plain `3`/`5`. Only an explicit
+  `Antigravity: N` clause in the key's note, or a note naming a worktree or
+  hardware cap (such as a fixed 4-worktree pool), sets a lower Antigravity
+  ceiling. Claude Code POs stay capped at **3** (`min(config, 3)`) to protect
+  Claude usage limits. Multi-runtime repositories may write
+  `sub_sessions_normal: 3 (Antigravity: 5)` and
+  `sub_sessions_max: 3 (Antigravity: 5)` to make both explicit.
 - **Fan-out / multi-repo sweeps (`run_workflow`):** For multi-module sprint
   audits, cross-repo status sweeps, or parallel review pipelines across many
   independent files/targets, prefer Antigravity's `run_workflow` (`parallel` /
