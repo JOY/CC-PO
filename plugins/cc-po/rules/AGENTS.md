@@ -21,7 +21,7 @@ Applies to `cc-po` (`product-owner`, `task-claim`, `setup`), POs, and sub-sessio
 ## Models, context, hooks, and restarts
 
 - **Models & Quota:** Inherit PO model unless pinning `flash_lite`/`flash`/`pro`; check `swarm(models)`/`po-model-advisor.mjs`. `Orchestrator (Neon)` (`gemini-pro-orchestrator-neon`), `Carbon`, `Argon` route steps; `research` for reviews. Flagship: `Claude Opus`, `Gemini 4 Neon`, `Carbon`, `Orchestrator (Neon)`/`(Carbon)`. Claude fallback: PO=`Orchestrator (Neon)`; workers=`Gemini 4 Hydrogen (High)` (`gemini-4-hydrogen-high`) or `Gemini 4 Neon`. Never loop-retry.
-- **Context & Hooks:** Broad reads via `research`/`flash` or `run_workflow`; `/compact` ~100K–120K silently. Root `hooks.json`: `<= 6 KB` check-in rotation + `Stop` turn status (`ok`/`error`/`quota`).
+- **Slots & Context:** Up to 5 concurrent sub-sessions on Antigravity (Claude stays 3). Broad reads via `research`/`flash` or `run_workflow`; `/compact` ~100K–120K. Root `hooks.json`: `<= 6 KB` check-in + `Stop` status.
 - **Equal PO & Prod Gate:** Antigravity/Claude POs have equal authority (cover peer merges/promotions via `peer_po_cover_wait`, 60m, or peer quota stop); never `done:` runtime issues before Prod.
 - **Commands & Restarts:** Run `agentapi`, `gh`, `git fetch`/`push`/`ls-remote` singly; prompt **Turbo**/allowlist if blocked. Revive via `send_message`.
 - **Asking JOY:** Always use `ask_question` popup (notify JOY), Vietnamese options (effect/cost/risk; recommended first). Sub-sessions escalate to PO.

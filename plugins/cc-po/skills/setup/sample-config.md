@@ -84,8 +84,8 @@ skill.
 
 ## Sessions
 
-- sub_sessions_normal: 3
-- sub_sessions_max: 5
+- sub_sessions_normal: 3 (Antigravity: 5)
+- sub_sessions_max: 3 (Antigravity: 5)
 - check_in_minutes: 30
 - executors: Codex, "Claude Code", Cursor
 - po_wake: gatekeeper
