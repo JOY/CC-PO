@@ -289,3 +289,11 @@ When Claude runs as an independent read-only auditor (`auditor-template.md` +
 - **Authenticated UI/UX ownership:** Antigravity owns visual/a11y/CWV audits on
   authenticated apps via its native browser subagent and Chrome DevTools MCP;
   Claude critiques public URLs via 0-token Playwright captures.
+- **Stateless Claude SWAT escalation (`swat:claude`):** When an Antigravity PO
+  encounters a hard `P0`, protected-path security/money/SSO/migration issue,
+  high-craft UI/UX polish task, or a bug stuck after 2 Gemini attempts (or wants
+  to offload heavy work onto sponsored Claude seats), leave the issue unclaimed
+  and add label `swat:claude`. The repo's stateless Claude SWAT worker picks up
+  at most 1 issue in a fresh worktree, opens a PR, removes `swat:claude`, and
+  posts `handoff: session=<id> to=antigravity-po` so the Antigravity PO verifies
+  CI, runs acceptance, and merges cleanly (no long-lived Claude PO required).
