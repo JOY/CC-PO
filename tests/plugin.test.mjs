@@ -83,16 +83,6 @@ import {
   TURN_STATUS_TTL_MS,
 } from '../plugins/cc-po/hooks/agy-turn-status.mjs';
 
-import {
-  DEFAULT_GATEKEEPER_INTERVAL_MS,
-  DEFAULT_STATUS_INTERVAL_MS,
-  extractSessionIdFromCheckIn,
-  formatPoStatusLine,
-  parsePoConfigSummary,
-  parsePrSummary,
-  register as registerPoMod,
-} from '../plugins/cc-po/hooks/po-mod.mjs';
-
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (path) => readFileSync(join(root, path), 'utf8');
 const PO_REFS = [
@@ -814,9 +804,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.24.0 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.24.0');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.24.0');
+test('the version is 2.24.1 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.24.1');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.24.1');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -5230,7 +5220,7 @@ test('2.22.3 claude-gatekeeper-eval surfaces stale failed gatekeeper runs safely
 });
 
 // 2.23.0: Antigravity Agent Plugins 1.1.0 manifest/agents alignment + experimental Claude Code Mod (po-mod.mjs).
-test('2.23.0 Agent Plugins 1.1.0 schema, claude-agents wiring, and experimental po-mod.mjs runtime behavior', async () => {
+test('2.23.0 Agent Plugins 1.1.0 schema and claude-agents wiring (Claude Code Mod removed in 2.24.1)', () => {
   const agyManifest = JSON.parse(read('plugins/cc-po/plugin.json'));
   assert.equal(agyManifest.$schema, 'https://antigravity.google/schemas/v1/plugin.json');
   const claudeManifest = JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json'));
@@ -5241,198 +5231,10 @@ test('2.23.0 Agent Plugins 1.1.0 schema, claude-agents wiring, and experimental 
   ]);
   assert.equal(existsSync(join(root, 'plugins/cc-po/agents')), false, 'Claude-specific haiku/sonnet/opus agents live in claude-agents/ so agy plugin validate has 0 errors');
 
+  // 2.24.1: the experimental Claude Code Mod (po-mod.mjs, status bar, /po-status, /po-gatekeeper) was removed.
   const hooksJson = JSON.parse(read('plugins/cc-po/hooks/hooks.json'));
-  assert.deepEqual(hooksJson.modules, ['./po-mod.mjs']);
-
-  const modSource = read('plugins/cc-po/hooks/po-mod.mjs');
-  assert.doesNotMatch(modSource, /from\s+['"]node:/, 'Mods module must not import node:* builtins');
-  assert.doesNotMatch(modSource, /\bsetInterval\s*\(|\bsetTimeout\s*\(/, 'Mods module must use $.clock instead of setTimeout/setInterval');
-
-  // 1) Pure helpers
-  const parsed = parsePoConfigSummary(minimal);
-  assert.equal(parsed.repo, 'example/repo');
-  assert.equal(parsed.owner, 'Sam');
-  assert.equal(parsed.lines.length, 1);
-  assert.equal(parsed.lines[0].po, 'Core Product Owner');
-
-  const prSummary = parsePrSummary([
-    { number: 1, isDraft: false, mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED' },
-    { number: 2, isDraft: false, mergeStateStatus: 'DIRTY', reviewDecision: '' },
-    { number: 3, isDraft: true, mergeStateStatus: 'UNKNOWN', reviewDecision: '' },
-  ]);
-  assert.deepEqual(prSummary, { total: 3, openReady: 2, draft: 1, clean: 1, dirtyOrBlocked: 1 });
-  assert.equal(
-    formatPoStatusLine({
-      repo: 'example/repo',
-      prSummary,
-      gatekeeperEnabled: false,
-      rateLimits: [{ kind: 'five_hour', percentUsed: 18 }],
-    }),
-    'CC-PO example/repo · PRs: 3 (1 ok, 1 dirty, 1 draft) · GK: off · 5h:18%',
-  );
-  assert.equal(extractSessionIdFromCheckIn('Session: `local_abc12345`'), 'local_abc12345');
-  assert.equal(DEFAULT_STATUS_INTERVAL_MS, 180_000);
-  assert.equal(DEFAULT_GATEKEEPER_INTERVAL_MS, 600_000);
-
-  // 2) Full Mods harness helper
-  function createHarness({ hasConfig = true, prs = [], evalWakeList = [] } = {}) {
-    const handlers = [];
-    const store = new Map();
-    const statuses = [];
-    const commands = new Map();
-    const timers = [];
-    const sentMessages = [];
-    const runCalls = [];
-    let disposedCount = 0;
-
-    const on = (event, matcherOrFn, maybeFn) => {
-      if (typeof matcherOrFn === 'function') {
-        handlers.push({ event, matcher: null, fn: matcherOrFn });
-      } else {
-        handlers.push({ event, matcher: matcherOrFn, fn: maybeFn });
-      }
-    };
-
-    const $ = {
-      plugin: { name: 'cc-po', root: '/mock/cc-po' },
-      env: {
-        get: async (name) => (name === 'HOME' ? '/mock/home' : undefined),
-      },
-      fs: {
-        exists: async (p) => (p === 'docs/product-owner-config.md' ? hasConfig : false),
-        read: async (p) => {
-          if (p === 'docs/product-owner-config.md') return minimal;
-          throw new Error(`missing ${p}`);
-        },
-      },
-      store: {
-        get: async (k) => (store.has(k) ? JSON.parse(JSON.stringify(store.get(k))) : undefined),
-        set: async (k, v) => {
-          store.set(k, JSON.parse(JSON.stringify(v)));
-        },
-      },
-      clock: {
-        now: () => Date.parse('2026-12-10T10:00:00Z'),
-        every: (ms, fn) => {
-          const t = { ms, fn, cancelled: false, cancel() { this.cancelled = true; } };
-          timers.push(t);
-          return t;
-        },
-      },
-      ui: {
-        status: (text) => statuses.push(text),
-      },
-      command: {
-        register: async (spec) => {
-          commands.set(spec.name, spec);
-          return {
-            command: spec.name,
-            dispose: async () => {
-              commands.delete(spec.name);
-              disposedCount += 1;
-            },
-          };
-        },
-      },
-      session: {
-        cwd: async () => '/mock/repo',
-        id: async () => 'local_po_core_001',
-        usage: async () => ({ startedAt: 1, rateLimits: [{ kind: 'five_hour', percentUsed: 12 }] }),
-        send: async (args) => {
-          sentMessages.push(args);
-          return { isDelivered: true };
-        },
-      },
-      process: {
-        run: async (argv) => {
-          runCalls.push(argv);
-          if (argv[0] === 'gh') {
-            return { exitCode: 0, stdout: JSON.stringify(prs), stderr: '' };
-          }
-          if (argv[0] === 'git') {
-            return { exitCode: 0, stdout: 'worktree /mock/repo\nworktree /mock/repo-wt1\n', stderr: '' };
-          }
-          if (argv[0] === 'node' && argv[1].endsWith('claude-gatekeeper-eval.mjs')) {
-            return {
-              exitCode: 0,
-              stdout: JSON.stringify({ ok: true, wakeList: evalWakeList, skipped: [] }),
-              stderr: '',
-            };
-          }
-          return { exitCode: 1, stdout: '', stderr: 'unknown command' };
-        },
-      },
-    };
-
-    registerPoMod(on, {});
-    const emit = async (event, e) => {
-      const h = handlers.find((item) => {
-        if (item.event !== event) return false;
-        if (item.matcher?.command) return item.matcher.command === e.command;
-        return true;
-      });
-      assert.ok(h, `missing handler for ${event}`);
-      return h.fn($, e, async (ev) => ev);
-    };
-    return { emit, statuses, commands, timers, sentMessages, runCalls, getDisposed: () => disposedCount };
-  }
-
-  // 2a) Non-PO repo is a clean no-op: 0 timers, 0 commands, 0 status bar writes.
-  const nonPo = createHarness({ hasConfig: false });
-  await nonPo.emit('session.start', { cwd: '/tmp/other', surface: 'terminal', isInteractive: true });
-  assert.equal(nonPo.commands.size, 0);
-  assert.equal(nonPo.timers.length, 0);
-  assert.equal(nonPo.statuses.length, 0);
-
-  // 2b) PO repo activates Live Status Bar, /po-status, and opt-in /po-gatekeeper (default OFF).
-  const po = createHarness({
-    hasConfig: true,
-    prs: [{ number: 42, title: 'Ship core', isDraft: false, mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED' }],
-    evalWakeList: [{ title: 'Core Product Owner', sessionId: 'local_po_core_001', message: 'Wake up: PR #42 ready' }],
-  });
-  await po.emit('session.start', { cwd: '/mock/repo', surface: 'terminal', isInteractive: true });
-  assert.equal(po.commands.has('po-status'), true);
-  assert.equal(po.commands.has('po-gatekeeper'), true);
-  assert.equal(po.timers.length, 1, 'only status timer runs by default; gatekeeper defaults OFF');
-  assert.equal(po.timers[0].ms, DEFAULT_STATUS_INTERVAL_MS);
-
-  const statusOut = await po.emit('command.run', { command: 'po-status', args: '' });
-  assert.equal(statusOut.isTextDisplayOnly, true);
-  assert.match(statusOut.text, /CC-PO Status — example\/repo/);
-  assert.match(statusOut.text, /Open PRs: 1 total \(1 clean/);
-  assert.match(statusOut.text, /Git worktrees: 2/);
-  assert.match(statusOut.text, /Mod Gatekeeper \(experimental\): OFF/);
-  assert.ok(po.statuses.some((s) => s?.includes('CC-PO example/repo · PRs: 1 (1 ok) · GK: off · 5h:12%')));
-
-  const regOut = await po.emit('command.run', { command: 'po-gatekeeper', args: 'register Core' });
-  assert.equal(regOut.isTextDisplayOnly, true);
-  assert.match(regOut.text, /Bound "Core Product Owner" -> local_po_core_001/);
-
-  const onOut = await po.emit('command.run', { command: 'po-gatekeeper', args: 'on' });
-  assert.match(onOut.text, /Mod Gatekeeper enabled for example\/repo/);
-  assert.equal(po.timers.length, 2);
-  assert.equal(po.timers[1].ms, DEFAULT_GATEKEEPER_INTERVAL_MS);
-
-  const runOut = await po.emit('command.run', { command: 'po-gatekeeper', args: 'run' });
-  assert.match(runOut.text, /Sent 1\/1 wake\(s\)/);
-  assert.equal(po.sentMessages.length, 1);
-  assert.deepEqual(po.sentMessages[0], {
-    to: { sessionId: 'local_po_core_001' },
-    text: 'Wake up: PR #42 ready',
-  });
-  assert.ok(
-    po.runCalls.some((argv) => argv[0] === 'node' && argv.includes('--commit-state')),
-    'commits gatekeeper state after successful $.session.send delivery',
-  );
-
-  const offOut = await po.emit('command.run', { command: 'po-gatekeeper', args: 'off' });
-  assert.match(offOut.text, /Mod Gatekeeper disabled/);
-  assert.equal(po.timers[1].cancelled, true);
-
-  await po.emit('session.end', { reason: 'exit', sessionId: 'local_po_core_001' });
-  assert.equal(po.timers[0].cancelled, true);
-  assert.equal(po.getDisposed(), 2);
-  assert.equal(po.statuses.at(-1), undefined);
+  assert.equal(hooksJson.modules, undefined);
+  assert.equal(existsSync(join(root, 'plugins/cc-po/hooks/po-mod.mjs')), false);
   assert.match(read('README.md'), /### Upgrading to 2\.23\.0/);
 });
 
