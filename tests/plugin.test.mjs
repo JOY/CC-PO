@@ -804,9 +804,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.24.1 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.24.1');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.24.1');
+test('the version is 2.25.0 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.25.0');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.25.0');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -5330,4 +5330,21 @@ test('2.24.0 Antigravity gatekeeper defaults to 5 concurrent sub-sessions while 
   assert.deepEqual(checkConfig(perRuntimeCfg), { errors: [], warnings: [] });
   assert.match(read('plugins/cc-po/rules/AGENTS.md'), /Up to 5 concurrent sub-sessions on Antigravity \(Claude stays 3\)/);
   assert.match(read('README.md'), /### Upgrading to 2\.24\.0/);
+});
+
+// 2.25.0: Quiet background turns, 3-event sub-session reporting, and anti-collapse Q&A.
+test('2.25.0 enforces quiet waiting turns, 3-event sub-session pings, and anti-collapse Q&A recaps', () => {
+  const skill = read('plugins/cc-po/skills/product-owner/SKILL.md');
+  const agents = read('plugins/cc-po/rules/AGENTS.md');
+  const agyGuide = read('plugins/cc-po/skills/product-owner/references/antigravity-host.md');
+
+  assert.match(skill, /no build\/CI\/rollout pings/);
+  assert.match(skill, /final turn-end message/);
+  assert.match(agents, /Subagents ping PO only on done\/blocked\/decision/);
+  assert.match(agents, /no trailing tools/);
+  assert.match(agyGuide, /Anti-collapse for answers and `ask_question` Q&A/);
+  assert.match(agyGuide, /Subagents only ping the PO on 3 events/);
+  assert.match(read('plugins/cc-po/skills/product-owner/agy-gatekeeper.mjs'), /Quiet-turn rule:/);
+  assert.match(read('plugins/cc-po/skills/product-owner/claude-gatekeeper-eval.mjs'), /Quiet-turn rule:/);
+  assert.match(read('README.md'), /### Upgrading to 2\.25\.0/);
 });
