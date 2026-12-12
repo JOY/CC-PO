@@ -268,3 +268,24 @@ leaving only the **final assistant message of the turn** uncollapsed:
   acceptance, (2) Blocked / error it cannot fix, (3) Decision needed from PO or
   owner. Never send intermediate build, rebase, CI-waiting, or rollout-percent
   progress pings that wake the PO unnecessarily.
+
+## Cross-model Claude Auditor (`source:claude-audit`) intake
+
+When Claude runs as an independent read-only auditor (`auditor-template.md` +
+`claude-auditor-preflight.mjs`) while Antigravity is the sole 24/7 PO:
+
+- **Independent verification before dispatch:** For every open issue labeled
+  `source:claude-audit` without an `Agy review:` verdict yet, the Antigravity PO
+  independently verifies the cited `file:line@SHA` / SQL / screenshot evidence
+  (delegating read-only checks to `research` on `flash` when needed) and posts a
+  comment starting with:
+  `Agy review: ACCEPT | ADJUST | REJECT - <concise evidence-based reason>`
+  before dispatching (or closing on `REJECT`).
+- **Pre-Release Risk Brief (graceful non-blocking fallback):** If a Claude
+  Pre-Release Risk Brief flags a deterministic `P0`/`P1` before `dev -> main`
+  promotion, fix or verify it before cutting Production. If Claude is unavailable
+  or rate-limited, promotion proceeds cleanly on Codex + fresh Antigravity
+  `research` review (logging `claude-pre-release: skipped-quota`).
+- **Authenticated UI/UX ownership:** Antigravity owns visual/a11y/CWV audits on
+  authenticated apps via its native browser subagent and Chrome DevTools MCP;
+  Claude critiques public URLs via 0-token Playwright captures.

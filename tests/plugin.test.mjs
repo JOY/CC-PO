@@ -57,6 +57,18 @@ import {
 } from '../plugins/cc-po/skills/product-owner/claude-gatekeeper-eval.mjs';
 import { adviseModels, classifyModelSpec } from '../plugins/cc-po/skills/product-owner/po-model-advisor.mjs';
 import { inspectScheduledGatekeepers, parseWatchdogApprovals } from '../plugins/cc-po/skills/product-owner/claude-gatekeeper-preflight.mjs';
+import {
+  classifyAgyVerdict,
+  DEFAULT_AUDIT_LABEL,
+  DEFAULT_BACKPRESSURE_LIMIT,
+  DEFAULT_MAX_DIFF_LOC,
+  evaluateBackpressureAndCalibration,
+  isHighRiskPath,
+  parseAuditorPreflightArgs,
+  parseNumstat,
+  runAuditorPreflight,
+  selectHighRiskFiles,
+} from '../plugins/cc-po/skills/product-owner/claude-auditor-preflight.mjs';
 import { runHook as runPreStartHook } from '../plugins/cc-po/hooks/pre-start-session.mjs';
 import { runHook as runSessionStartHook } from '../plugins/cc-po/hooks/session-start-po.mjs';
 import { runHook as runClaudeStopFailureHook } from '../plugins/cc-po/hooks/claude-stop-failure.mjs';
@@ -804,9 +816,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.25.0 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.25.0');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.25.0');
+test('the version is 2.26.0 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.26.0');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.26.0');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -5347,4 +5359,77 @@ test('2.25.0 enforces quiet waiting turns, 3-event sub-session pings, and anti-c
   assert.match(read('plugins/cc-po/skills/product-owner/agy-gatekeeper.mjs'), /Quiet-turn rule:/);
   assert.match(read('plugins/cc-po/skills/product-owner/claude-gatekeeper-eval.mjs'), /Quiet-turn rule:/);
   assert.match(read('README.md'), /### Upgrading to 2\.25\.0/);
+});
+
+// 2.26.0: Unified Claude Auditor contract, 0-token preflight (backpressure brake, calibration, high-risk diff cap).
+test('2.26.0 claude-auditor-preflight enforces backpressure brake, verdict calibration, and 4000-LOC high-risk diff cap', () => {
+  assert.equal(DEFAULT_AUDIT_LABEL, 'source:claude-audit');
+  assert.equal(DEFAULT_BACKPRESSURE_LIMIT, 10);
+  assert.equal(DEFAULT_MAX_DIFF_LOC, 4000);
+
+  // 1) Verdict parsing ignores **[Auditor]** comments and supports ACCEPT/ADJUST/REJECT + legacy AGREE/REVISE SCOPE.
+  assert.equal(classifyAgyVerdict([{ body: '**[Auditor]** Reminder: post Agy review: ACCEPT' }]), null);
+  assert.equal(classifyAgyVerdict([{ body: 'Agy review: AGREE - confirmed on origin/dev' }]), 'ACCEPT');
+  assert.equal(classifyAgyVerdict([{ body: 'Agy review: REVISE SCOPE - split migration' }]), 'ADJUST');
+  assert.equal(classifyAgyVerdict([
+    { body: 'Agy review: ACCEPT - initial' },
+    { body: 'Agy review: REJECT - already fixed on main' },
+  ]), 'REJECT');
+
+  // 2) Backpressure brake triggers at >=10 untriaged open items, and calibration warns at >=35% reject rate.
+  const issues = [
+    ...Array.from({ length: 10 }, (_, i) => ({ number: 100 + i, state: 'OPEN', comments: [] })),
+    { number: 201, state: 'CLOSED', comments: [{ body: 'Agy review: ACCEPT - valid' }] },
+    { number: 202, state: 'CLOSED', comments: [{ body: 'Agy review: ACCEPT - valid' }] },
+    { number: 203, state: 'CLOSED', comments: [{ body: 'Agy review: ADJUST - narrowed' }] },
+    { number: 204, state: 'CLOSED', comments: [{ body: 'Agy review: REJECT - false positive' }] },
+    { number: 205, state: 'CLOSED', comments: [{ body: 'Agy review: REJECT - duplicate' }] },
+  ];
+  const evalRes = evaluateBackpressureAndCalibration(issues);
+  assert.equal(evalRes.backpressure.untriagedOpenCount, 10);
+  assert.equal(evalRes.backpressure.pauseP2P3, true);
+  assert.equal(evalRes.calibration.totalReviewed, 5);
+  assert.equal(evalRes.calibration.rejected, 2);
+  assert.equal(evalRes.calibration.rejectRate, 0.4);
+  assert.equal(evalRes.calibration.highRejectWarning, true);
+
+  // 3) High-risk path filter & 4,000-LOC cap prioritize SQL/migrations/workflows and cap giant diffs.
+  assert.equal(isHighRiskPath('supabase/migrations/20261212_grants.sql'), true);
+  assert.equal(isHighRiskPath('.github/workflows/deploy.yml'), true);
+  assert.equal(isHighRiskPath('apps/web/components/Button.tsx'), false);
+  const rows = parseNumstat([
+    '5000\t200\tapps/web/components/BigPage.tsx',
+    '120\t10\tsupabase/migrations/20261212_rls.sql',
+    '300\t50\tapps/api/auth/session.ts',
+    '4200\t100\tapps/api/billing/legacy-sync.ts',
+  ].join('\n'));
+  const picked = selectHighRiskFiles(rows, 4000);
+  assert.equal(picked.totalFiles, 4);
+  assert.equal(picked.riskFiles, 3);
+  assert.equal(picked.truncatedByCap, true);
+  assert.deepEqual(picked.selectedFiles.map((f) => f.file), [
+    'supabase/migrations/20261212_rls.sql',
+    'apps/api/auth/session.ts',
+  ]);
+
+  // 4) CLI arg parsing & mocked runAuditorPreflight + template/doc checks.
+  const parsedArgs = parseAuditorPreflightArgs(['--repo', 'DOS/Rate', '--backpressure-limit', '8', '--json']);
+  assert.equal(parsedArgs.repo, 'DOS/Rate');
+  assert.equal(parsedArgs.backpressureLimit, 8);
+  assert.equal(parsedArgs.json, true);
+
+  const report = runAuditorPreflight(
+    { repo: 'DOS/Rate', auditLabel: 'source:claude-audit', backpressureLimit: 10 },
+    { queryAuditIssues: () => issues },
+  );
+  assert.equal(report.ok, true);
+  assert.equal(report.backpressure.pauseP2P3, true);
+
+  const tpl = read('plugins/cc-po/skills/product-owner/auditor-template.md');
+  assert.match(tpl, /source:claude-audit/);
+  assert.match(tpl, /Max 3 new issues per run/);
+  assert.match(tpl, /Agy review: ACCEPT \| ADJUST \| REJECT/);
+  assert.match(read('plugins/cc-po/skills/product-owner/SKILL.md'), /source:claude-audit/);
+  assert.match(read('plugins/cc-po/skills/product-owner/references/antigravity-host.md'), /Cross-model Claude Auditor/);
+  assert.match(read('README.md'), /### Upgrading to 2\.26\.0/);
 });
