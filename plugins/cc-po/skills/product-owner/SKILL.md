@@ -40,7 +40,7 @@ and defaults are in `config-schema.md` next to this skill.
 ## Keep the context small
 
 - State lives on GitHub and in the check-in file (`<= 6144` bytes / `6 KB`; [Wake-ups](./references/wake-ups.md), [Handoff](./references/handoff-and-parallel.md)).
-- A wake turn is short (one-line digest only when slots full, `PAUSED`, or all blocked; never sleep with 0 sub-sessions while open issues remain). Read only what the reason needs. Never re-read a long log, transcript or diff already summarised.
+- A wake turn is short: on waiting/no-op turns (slots full, `PAUSED`, CI wait), emit at most `—` or `⏳ <short>`; never sleep with 0 sub-sessions while open issues remain. Read only what the reason needs. Never re-read a long log, transcript or diff already summarised.
 - Keep tool output short: cut the output with `--jq` and `--limit`. Delegate wide reads. Offload board `item-list`, audits, and diffs/logs to read-only subagents (`po-explorer` / `research` on `flash`, `po-reviewer`, `po-security-reviewer`) or `run_workflow`, returning compact digests (`<= 30` lines). Never read a session transcript or a long file into the PO (no `export_transcript`, no bulk `list_events`).
 - The PO is one long-lived session. It relies on the app's automatic context compaction and never asks the owner to compact it, restart it or open a new PO session because of its context size; where supported, proactively `/compact` around ~100K–120K tokens (or `po_context_compact_tokens`) to avoid ~300K cold-wake bloat. A PO ignores any "Handoff notice" or "Context notice" in a wake message.
 
@@ -87,7 +87,7 @@ Fill empty issue/board fields (`issue_types`, `org_priority_field`, `org_effort_
   - **Process:** claim via `task-claim` (`claim_command` with the session's own claimant, never the PO's + `Claimant:` PR line); create/fill follow-ups; open PR (`Refs #<n>` — never `Closes`/`Fixes` into `integration_branch` when `production_branch` is set, draft if `draft_pr_first: yes`); `pr_monitor`; `local_reviews` CLI; `required_checks`; resolved threads; PO acceptance gate; merge `gh pr merge <n> --repo <owner/repo> --<integration_merge> --match-head-commit <full 40-char sha>` (unless Prod step -> hand off); `test_environment` evidence; runtime awaiting Prod -> `handoff: to=<PO>` (never `done:`).
   - **Stop line**: what is not authorized, including `set_auto_merge` and `auto_archive_on_close`, and any Production/secret/credential execution (prepare runbook file instead).
   - **Neighbours & Environment:** active parallel sessions/branches/files; verified host quirks.
-  - **Reporting:** recap-only wrap-up in `report_language` (never ask/block owner); send questions/acceptance via `SendMessage` (`to`: PO id).
+  - **Reporting:** recap-only wrap-up in `report_language` (never ask/block owner). Message PO (`SendMessage`) **only on**: (1) done / PR ready, (2) blocker/error, (3) PO/owner decision—no build/CI/rollout pings.
 
 ## Coordinating and Acceptance Gate
 
@@ -100,15 +100,6 @@ Fill empty issue/board fields (`issue_types`, `org_priority_field`, `org_effort_
 ## Resuming and Reporting
 
 - **Resuming:** Check wake-up ([Wake-ups](./references/wake-ups.md)), rebuild missing check-in (`<= 6 KB`) from GitHub, check `list_sessions` (`linked: true`) + GitHub, resume live sessions, and release dead claims before archiving.
-- **Reporting:** Plain `report_language` for `owner_profile`. First line states whether work is complete, still running (what), or stopped (on what). Link sessions/PRs, separate merged vs `test_environment` vs Production, and put one owner decision at a time after the digest.
-- **Check-in digest (from GitHub only; omit empty sections):**
-  1. Done since last digest (per `done_definition`; state previous digest time or `check_in_minutes`),
-  2. Merged, not yet done,
-  3. In progress (age + checks, excluding PO Production waiting claims),
-  4. Waiting on the PO or the owner,
-  5. Blocked,
-  6. Queued to start,
-  7. Up next (top 3 ready unclaimed/unblocked/unqueued),
-  8. Stale (inactive >= `tracking_doc` threshold else 72h, excluding current PO waiting claims),
-  9. Sprint review (open status or one-time summary after `done:`).
+- **Reporting:** Plain `report_language` for `owner_profile`. Full reports only on milestones, blockers, or decisions (`✅`/`⚠️`/`📌`) in the **final turn-end message** (recapping popup Q&A so hosts never collapse it). Quiet waits emit `—`/`⏳`. First line: done/running/stopped; separate merged/`test_environment`/Prod; 1 decision at a time.
+- **Check-in digest (GitHub only; omit empty):** 1. Done since last digest (`done_definition`; prior time/`check_in_minutes`), 2. Merged, not yet done, 3. In progress (age + checks, no PO Prod waits), 4. Waiting on PO/owner, 5. Blocked, 6. Queued, 7. Up next (top 3 ready), 8. Stale (>= `tracking_doc` else 72h, no PO waits), 9. Sprint review.
 - **Owner decisions:** Record non-step-6 product decisions in `decision_log` (`D-<n>`, date, line, verbatim owner words + source, supersedes). Production/secret/destructive/cross-repo/paid-test approvals stay per-step in PO chat, never in `decision_log`.

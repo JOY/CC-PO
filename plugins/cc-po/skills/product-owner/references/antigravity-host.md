@@ -242,3 +242,29 @@ pays full input tokens for the PO's live context:
   unfinished sub-session subagents in place via `send_message` (`Recipient`:
   `<conversationId>`), and restart any stopped background CI watches or
   one-shot timers.
+
+## Quiet turns, anti-spam subagents, and anti-collapse Q&A
+
+Antigravity folds any text emitted *before* or *between* tool calls—and folds
+`ask_question` blocks once further tool calls run—inside `Worked for ... >`,
+leaving only the **final assistant message of the turn** uncollapsed:
+
+- **Anti-collapse for answers and `ask_question` Q&A:**
+  1. Complete all tool calls *first*, then write important answers, milestone
+     reports, or explanations as the **final message of the turn** (with zero
+     tool calls in that step) so they never fold into `Worked for ... >`.
+  2. Keep every `ask_question` popup self-contained with all key context inside
+     the question/options.
+  3. After JOY answers an `ask_question` popup and you finish acting on it,
+     open your final uncollapsed message with a concise recap of the question,
+     JOY's chosen option, and the outcome (e.g. `✅ ĐÃ CHỐT: ...`) so the Q&A
+     is permanently visible in scrollback without expanding `Worked for ... >`.
+- **Quiet background / waiting turns:** When a wake turn only coordinates
+  internally, waits on CI/rollouts, or has nothing new for the owner, emit no
+  mid-turn narration and end with at most `—` or one ultra-short line
+  (`⏳ <3–6 words>`). Reserve full reports for real milestones, blockers, or
+  owner decisions (`✅ XONG:`, `⚠️ KẸT:`, `📌 CẦN DUYỆT:`).
+- **Subagents only ping the PO on 3 events:** (1) Done / PR green & ready for
+  acceptance, (2) Blocked / error it cannot fix, (3) Decision needed from PO or
+  owner. Never send intermediate build, rebase, CI-waiting, or rollout-percent
+  progress pings that wake the PO unnecessarily.

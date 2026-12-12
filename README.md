@@ -1216,6 +1216,22 @@ Antigravity.
   hook is unchanged, and the Claude Desktop scheduled-task gatekeeper stays
   the way Claude POs are woken.
 
+### Upgrading to 2.25.0
+
+- **Quiet background turns, 3-event sub-session reporting, and anti-collapse Q&A:**
+  - Sub-session briefs (`SKILL.md` + `rules/AGENTS.md` + `references/antigravity-host.md`)
+    now forbid intermediate build/rebase/CI/rollout progress pings: sub-sessions
+    message their PO **only on 3 events** — (1) done / PR green & ready for
+    acceptance, (2) blocked/error they cannot fix, or (3) a PO/owner decision.
+  - Routine/waiting PO turns (slots full, waiting on CI/rollouts, nothing new
+    for the owner) emit at most `—` or one ultra-short status line (`⏳ ...`)
+    instead of repetitive progress paragraphs; `agy-gatekeeper.mjs` and
+    `claude-gatekeeper-eval.mjs` reinforce this in every wake message.
+  - **Anti-collapse rule for Antigravity:** Important answers, milestone reports
+    (`✅`/`⚠️`/`📌`), and `ask_question` Q&A recaps must always be written in the
+    **final message of the turn** (after all tool calls finish) so Antigravity
+    never collapses them inside `Worked for ... >`.
+
 ## License
 
 [MIT](LICENSE)
