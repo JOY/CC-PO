@@ -1254,6 +1254,16 @@ Antigravity.
   - Updated `SKILL.md` and `references/antigravity-host.md` with the
     `source:claude-audit` -> `Agy review:` intake protocol.
 
+### Upgrading to 2.26.1
+
+- **Stateless Claude SWAT escalation (`swat:claude`):** Documented the
+  companion `swat:claude` label protocol in `references/antigravity-host.md`
+  and `auditor-template.md`: Antigravity POs can escalate hard P0,
+  security/money/SSO/migration, high-craft UI, or stuck issues via
+  `swat:claude` for a fresh single-issue Claude SWAT worker to implement,
+  open a PR, remove `swat:claude`, and hand back via
+  `handoff: to=antigravity-po` for Antigravity PO acceptance and merge.
+
 ## License
 
 [MIT](LICENSE)

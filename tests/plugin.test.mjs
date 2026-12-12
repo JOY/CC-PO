@@ -816,9 +816,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.26.0 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.26.0');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.26.0');
+test('the version is 2.26.1 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.26.1');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.26.1');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -5429,7 +5429,10 @@ test('2.26.0 claude-auditor-preflight enforces backpressure brake, verdict calib
   assert.match(tpl, /source:claude-audit/);
   assert.match(tpl, /Max 3 new issues per run/);
   assert.match(tpl, /Agy review: ACCEPT \| ADJUST \| REJECT/);
+  assert.match(tpl, /swat:claude/);
   assert.match(read('plugins/cc-po/skills/product-owner/SKILL.md'), /source:claude-audit/);
   assert.match(read('plugins/cc-po/skills/product-owner/references/antigravity-host.md'), /Cross-model Claude Auditor/);
+  assert.match(read('plugins/cc-po/skills/product-owner/references/antigravity-host.md'), /swat:claude/);
   assert.match(read('README.md'), /### Upgrading to 2\.26\.0/);
+  assert.match(read('README.md'), /### Upgrading to 2\.26\.1/);
 });

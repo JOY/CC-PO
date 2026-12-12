@@ -30,6 +30,7 @@ Use this template when Claude acts as an **Independent Cross-Model Auditor & Pre
   - Every comment posted by the Claude Auditor starts with `**[Auditor]**` (never `Agy review:`).
   - Before dispatching any `source:claude-audit` issue, the Antigravity PO independently verifies the evidence against `origin/<integration_branch>` / Production and comments:
     `Agy review: ACCEPT | ADJUST | REJECT - <short evidence-based reason>`
+- **Optional Stateless SWAT Worker (`swat:claude`):** On multi-account sponsored Claude setups, each account can also run an hourly 0-waste SWAT poller for its assigned repos: if no unclaimed open issue carries `swat:claude`, exit immediately (`—`); otherwise claim max 1 issue in a fresh worktree, open a PR (`Refs #<n>`), remove `swat:claude`, post `handoff: session=<id> to=antigravity-po`, clean up the worktree, and let the Antigravity PO verify & merge.
 
 ## Ready-to-Use Scheduled Task Prompt Template
 
