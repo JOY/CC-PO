@@ -1207,6 +1207,15 @@ Antigravity.
     `sub_sessions_normal: 3 (Antigravity: 5)` /
     `sub_sessions_max: 3 (Antigravity: 5)` multi-runtime convention.
 
+### Upgrading to 2.24.1
+
+- **Removed the experimental Claude Code Mod** (`hooks/po-mod.mjs`, the
+  `CC-PO <repo> · PRs … · GK …` status line, `/po-status` and
+  `/po-gatekeeper`). The owner preferred Claude Code's built-in status and
+  usage display. `hooks/hooks.json` no longer lists `modules`; every other
+  hook is unchanged, and the Claude Desktop scheduled-task gatekeeper stays
+  the way Claude POs are woken.
+
 ## License
 
 [MIT](LICENSE)
