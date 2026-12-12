@@ -1232,6 +1232,28 @@ Antigravity.
     **final message of the turn** (after all tool calls finish) so Antigravity
     never collapses them inside `Worked for ... >`.
 
+### Upgrading to 2.26.0
+
+- **Unified Claude Auditor Contract & 0-Token Preflight (`auditor-template.md` +
+  `claude-auditor-preflight.mjs`):**
+  Supports running Antigravity as sole 24/7 PO/builder while Claude runs as an
+  independent read-only cross-model auditor across repositories without
+  duplicating Codex per-PR reviews or burning weekly limits:
+  - **0-token backpressure brake (`>= 10` untriaged `source:claude-audit` open
+    pauses P2/P3 filings; P0/P1 only)** and **max 3 issues/run**.
+  - **Dismissal-rate calibration:** parses `Agy review: ACCEPT | ADJUST | REJECT`
+    verdicts (and legacy `AGREE` / `REVISE SCOPE`) and flags categories hitting
+    `>= 35%` reject rate.
+  - **High-blast-radius Pre-Release Risk Brief filter:** filters
+    `<watermark>..origin/<branch>` strictly to migrations/SQL/RLS/auth/billing/
+    workflows/secrets with a hard `4,000`-LOC cap so high-velocity repos never
+    blow context.
+  - **Optional 0-token Playwright public-URL capture (`--public-url`):** saves
+    desktop (1440px) + mobile (390px) screenshots for Claude multimodal UX
+    critique while authenticated apps stay with Antigravity's native browser.
+  - Updated `SKILL.md` and `references/antigravity-host.md` with the
+    `source:claude-audit` -> `Agy review:` intake protocol.
+
 ## License
 
 [MIT](LICENSE)

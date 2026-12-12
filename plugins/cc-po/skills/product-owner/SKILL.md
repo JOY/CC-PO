@@ -54,7 +54,7 @@ and defaults are in `config-schema.md` next to this skill.
 
 1. Read board (`gh project item-list "<project_number>" --owner "<project_owner>" --limit 3000 --format json`; Product Line field key lowercases first letter: `product Line`) and open `line:<line>` issues (`gh issue list --repo "<owner/repo>" --state open --label "line:<line>" --limit 1000`). Add unboarded issues via `addProjectV2ItemById`.
 2. Scan for orphaned `handoff:` to the owner (including `## Handoff` / "workstation change"); briefs for resuming them must end the old claim with `release: session=<old id> reason="taken over by <new id>: <link>"` (or `--take-over` under `claim_command`) before claiming.
-3. Verify ownership via `task-claim` (`claim_command` lock holder if set; skip other POs' labels under `po_labels`).
+3. Verify ownership via `task-claim` (`claim_command` lock holder if set; skip other POs' labels under `po_labels`). For `source:claude-audit`, verify first and post `Agy review: ACCEPT|ADJUST|REJECT - <why>`.
 4. Check dependencies (`blockedBy` GraphQL query + `Blocked by #<n>`); dispatch only unblocked issues.
 5. Never start two sessions touching the same files; list neighbours in every brief.
 6. Scope briefs before unauthorized Production, credential, destructive, cross-repo, or paid-test steps.
@@ -100,6 +100,6 @@ Fill empty issue/board fields (`issue_types`, `org_priority_field`, `org_effort_
 ## Resuming and Reporting
 
 - **Resuming:** Check wake-up ([Wake-ups](./references/wake-ups.md)), rebuild missing check-in (`<= 6 KB`) from GitHub, check `list_sessions` (`linked: true`) + GitHub, resume live sessions, and release dead claims before archiving.
-- **Reporting:** Plain `report_language` for `owner_profile`. Full reports only on milestones, blockers, or decisions (`✅`/`⚠️`/`📌`) in the **final turn-end message** (recapping popup Q&A so hosts never collapse it). Quiet waits emit `—`/`⏳`. First line: done/running/stopped; separate merged/`test_environment`/Prod; 1 decision at a time.
+- **Reporting:** Plain `report_language` for `owner_profile`. Full reports only on milestones, blockers, or decisions (`✅`/`⚠️`/`📌`) in the **final turn-end message** (recapping popup Q&A to avoid collapse). Quiet waits emit `—`/`⏳`. Line 1: done/running/stopped; separate merged/`test_environment`/Prod; 1 decision at a time.
 - **Check-in digest (GitHub only; omit empty):** 1. Done since last digest (`done_definition`; prior time/`check_in_minutes`), 2. Merged, not yet done, 3. In progress (age + checks, no PO Prod waits), 4. Waiting on PO/owner, 5. Blocked, 6. Queued, 7. Up next (top 3 ready), 8. Stale (>= `tracking_doc` else 72h, no PO waits), 9. Sprint review.
-- **Owner decisions:** Record non-step-6 product decisions in `decision_log` (`D-<n>`, date, line, verbatim owner words + source, supersedes). Production/secret/destructive/cross-repo/paid-test approvals stay per-step in PO chat, never in `decision_log`.
+- **Owner decisions:** Record non-step-6 product decisions in `decision_log` (`D-<n>`, date, line, verbatim words + source, supersedes). Prod/secret/destructive/cross-repo/paid-test OKs stay per-step in PO chat, never in `decision_log`.
