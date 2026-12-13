@@ -17,6 +17,7 @@ import {
   collectUniquePoLabels,
   computeBackoffMs,
   evaluateSignals,
+  DEFAULT_HEARTBEAT_DISPATCHABLE_MINUTES,
   extractIssueLabelsFromFingerprint,
   extractTrackedPrNumbers,
   isMultiSignalMode,
@@ -76,7 +77,17 @@ import { runHook as runClaudePreCompactHook } from '../plugins/cc-po/hooks/claud
 import { runHook as runClaudeNotifyHook } from '../plugins/cc-po/hooks/claude-notify.mjs';
 import { runHook as runClaudePreToolGuardHook } from '../plugins/cc-po/hooks/claude-pre-tool-guard.mjs';
 import { runHook as runClaudePermissionDeniedHook } from '../plugins/cc-po/hooks/claude-permission-denied.mjs';
-import { evaluateCommandSafety, runHook as runAgyPreToolGuardHook } from '../plugins/cc-po/hooks/agy-pre-tool-guard.mjs';
+import {
+  evaluateCommandSafety,
+  parseBranchConfig,
+  runHook as runAgyPreToolGuardHook,
+  splitTopLevelShellCommands,
+} from '../plugins/cc-po/hooks/agy-pre-tool-guard.mjs';
+import {
+  findLatestCompactionMarker,
+  isRegisteredPoConversation,
+  runHook as runAgyCompactionReminderHook,
+} from '../plugins/cc-po/hooks/agy-po-compaction-reminder.mjs';
 import {
   CHECKIN_CAP_BYTES,
   compactCheckInContent,
@@ -816,9 +827,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.26.1 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.26.1');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.26.1');
+test('the version is 2.27.0 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.27.0');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.27.0');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -1924,10 +1935,10 @@ test('2.18.0 gatekeeper-core: evaluateSignals covers all 6 signals, cooldowns, b
   assert.equal(r2a.changedPrs[0].ciFail, 1);
   assert.equal(r2a.changedPrs[0].hasNewComment, true);
 
-  // Dedupe when fingerprint has not changed in prevPoState.
+  // Dedupe when fingerprint has not changed in prevPoState (PO answered at baseMs; +10m < 25m backlog heartbeat).
   const r2b = evaluateSignals({
     po,
-    session: makeSession(),
+    session: makeSession({ lastPlannerMs: baseMs, lastActivityMs: baseMs }),
     openPrs: [prDirty],
     openIssues: [],
     prevPoState: r2a.nextPoState,
@@ -1940,7 +1951,7 @@ test('2.18.0 gatekeeper-core: evaluateSignals covers all 6 signals, cooldowns, b
   // Re-triggers when PR fingerprint changes (e.g. new SHA / CLEAN).
   const r2c = evaluateSignals({
     po,
-    session: makeSession(),
+    session: makeSession({ lastPlannerMs: baseMs, lastActivityMs: baseMs }),
     openPrs: [{ ...prDirty, mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED', headRefOid: '222bbb' }],
     openIssues: [],
     prevPoState: r2a.nextPoState,
@@ -3606,7 +3617,7 @@ test('2.18.0 live bugfix #2: agent protocol comments under owner login do not tr
         { author: { login: 'JOY' }, createdAt: new Date(baseMs + 8 * 60_000).toISOString(), body: 'Also check edge case B' },
       ],
     }],
-    prevPoState: ownerReply1.nextPoState,
+    prevPoState: { ...ownerReply1.nextPoState, lastSentAtMs: baseMs },
     config: cfg,
     nowMs: baseMs + 10 * 60_000,
     multiSignal: true,
@@ -3942,7 +3953,7 @@ test('2.19.2 3-tier safety-heartbeat (backlog/active/idle), 120m backoff cap, di
     prFingerprints: {},
   };
 
-  // 1) 0 PRs, 0 subagents, 1 open unblocked/unclaimed issue -> backlog tier wakes at 60m (NOT 720m!).
+  // 1) 0 PRs, 0 subagents, 1 open unblocked/unclaimed issue -> backlog tier wakes at default 25m (NOT 720m!).
   const rBacklog1 = evaluateSignals({
     po,
     session,
@@ -3951,18 +3962,18 @@ test('2.19.2 3-tier safety-heartbeat (backlog/active/idle), 120m backoff cap, di
     openIssues: [readyIssue],
     prevPoState: prevWith901,
     config: cfg,
-    nowMs: t0 + 65 * 60_000,
+    nowMs: t0 + 30 * 60_000,
     multiSignal: true,
   });
   assert.equal(rBacklog1.shouldWake, true);
   assert.equal(rBacklog1.signals.safetyHeartbeat?.mode, 'backlog');
-  assert.equal(rBacklog1.signals.safetyHeartbeat?.thresholdMinutes, 60);
+  assert.equal(rBacklog1.signals.safetyHeartbeat?.thresholdMinutes, 25);
   assert.equal(rBacklog1.nextPoState.idleBacklogWakes, 1);
 
-  // 2) If PO answers without starting a subagent and backlog signature is unchanged, next wake backs off to 120m (not 60m).
-  const t1 = t0 + 70 * 60_000;
+  // 2) If PO answers without starting a subagent and backlog signature is unchanged, next wake backs off to 50m (not 25m).
+  const t1 = t0 + 35 * 60_000;
   const sessionAfterAnswer = { ...session, lastPlannerMs: t1, lastActivityMs: t1 };
-  const stateAfterBacklog1 = { ...rBacklog1.nextPoState, lastSentAtMs: t0 + 65 * 60_000 };
+  const stateAfterBacklog1 = { ...rBacklog1.nextPoState, lastSentAtMs: t0 + 30 * 60_000 };
   const rBacklog2TooEarly = evaluateSignals({
     po,
     session: sessionAfterAnswer,
@@ -3971,13 +3982,13 @@ test('2.19.2 3-tier safety-heartbeat (backlog/active/idle), 120m backoff cap, di
     openIssues: [readyIssue],
     prevPoState: stateAfterBacklog1,
     config: cfg,
-    nowMs: t1 + 70 * 60_000, // 70m < 120m
+    nowMs: t1 + 35 * 60_000, // 35m < 50m
     multiSignal: true,
   });
   assert.equal(rBacklog2TooEarly.shouldWake, false);
   assert.equal(rBacklog2TooEarly.skipped, 'no-reason');
 
-  const rBacklog2At125m = evaluateSignals({
+  const rBacklog2At55m = evaluateSignals({
     po,
     session: sessionAfterAnswer,
     subSessions: [],
@@ -3985,12 +3996,12 @@ test('2.19.2 3-tier safety-heartbeat (backlog/active/idle), 120m backoff cap, di
     openIssues: [readyIssue],
     prevPoState: stateAfterBacklog1,
     config: cfg,
-    nowMs: t1 + 125 * 60_000, // 125m >= 120m
+    nowMs: t1 + 55 * 60_000, // 55m >= 50m
     multiSignal: true,
   });
-  assert.equal(rBacklog2At125m.shouldWake, true);
-  assert.equal(rBacklog2At125m.signals.safetyHeartbeat?.mode, 'backlog');
-  assert.equal(rBacklog2At125m.signals.safetyHeartbeat?.thresholdMinutes, 120);
+  assert.equal(rBacklog2At55m.shouldWake, true);
+  assert.equal(rBacklog2At55m.signals.safetyHeartbeat?.mode, 'backlog');
+  assert.equal(rBacklog2At55m.signals.safetyHeartbeat?.thresholdMinutes, 50);
 
   // 3) Only owner-action / blocked issues (0 dispatchable) -> stays in idle tier (720m), does NOT wake at 65m or 300m.
   const rOwnerOnly = evaluateSignals({
@@ -5435,4 +5446,218 @@ test('2.26.0 claude-auditor-preflight enforces backpressure brake, verdict calib
   assert.match(read('plugins/cc-po/skills/product-owner/references/antigravity-host.md'), /swat:claude/);
   assert.match(read('README.md'), /### Upgrading to 2\.26\.0/);
   assert.match(read('README.md'), /### Upgrading to 2\.26\.1/);
+});
+
+test('2.27.0 zero-FP PreToolUse guards, post-compaction PreInvocation refresher, and 25m dispatchable heartbeat', () => {
+  // 1) Default dispatchable backlog heartbeat lowered from 60m -> 25m.
+  assert.equal(DEFAULT_HEARTBEAT_DISPATCHABLE_MINUTES, 25);
+
+  const dir = mkdtempSync(join(tmpdir(), 'cc-po-2270-'));
+  try {
+    const twoBranchRepo = join(dir, 'rate-repo');
+    const oneBranchRepo = join(dir, 'rate-services');
+    const poStateDir = join(dir, 'po-state');
+    const artDir = join(dir, 'artifacts');
+    mkdirSync(join(twoBranchRepo, 'docs'), { recursive: true });
+    mkdirSync(join(oneBranchRepo, 'docs'), { recursive: true });
+    mkdirSync(poStateDir, { recursive: true });
+    mkdirSync(artDir, { recursive: true });
+
+    const twoBranchCfgPath = join(twoBranchRepo, 'docs', 'product-owner-config.md');
+    writeFileSync(twoBranchCfgPath, [
+      '# PO Config',
+      '- integration_branch: dev',
+      '- default_branch: dev',
+      '- production_branch: main',
+    ].join('\n'), 'utf8');
+
+    const oneBranchCfgPath = join(oneBranchRepo, 'docs', 'product-owner-config.md');
+    writeFileSync(oneBranchCfgPath, [
+      '# PO Config',
+      '- integration_branch: main',
+      '- default_branch: main',
+      '- production_branch: main',
+    ].join('\n'), 'utf8');
+
+    const twoBranchCfg = parseBranchConfig(twoBranchCfgPath);
+    assert.deepEqual(twoBranchCfg, { integrationBranch: 'dev', productionBranch: 'main', defaultBranch: 'dev' });
+
+    // 2) Guard #1: gh pr create targeting dev cannot contain Closes/Fixes/Resolves #<n>.
+    assert.equal(
+      evaluateCommandSafety('gh pr create --base dev --title "feat: x" --body "Closes #3636"', { branchConfig: twoBranchCfg }).decision,
+      'deny',
+    );
+    assert.equal(
+      evaluateCommandSafety('gh pr create --title "feat: x" --body "Fixes DOS/Rate#3554"', { branchConfig: twoBranchCfg }).decision,
+      'deny',
+    );
+    assert.equal(
+      evaluateCommandSafety('gh pr create --base dev --title "feat: x" --body "| Col | Val |\n|---|---|\nResolves #3482"', { branchConfig: twoBranchCfg }).decision,
+      'deny',
+    );
+    assert.equal(
+      evaluateCommandSafety('gh pr create --base dev --title "feat: x" --body "$(cat <<\'EOF\'\nSummary\nCloses #123\nEOF\n)"', { branchConfig: twoBranchCfg }).decision,
+      'deny',
+    );
+    const prBodyPath = join(twoBranchRepo, 'pr-body.md');
+    writeFileSync(prBodyPath, 'Summary\nFixes #999\n', 'utf8');
+    assert.equal(
+      evaluateCommandSafety('gh pr create --base dev --title "feat: x" --body-file pr-body.md', { branchConfig: twoBranchCfg, cwd: twoBranchRepo }).decision,
+      'deny',
+    );
+    // Allowed cases: Refs #<n>, --base main release train, single-branch repo, --help.
+    assert.equal(
+      evaluateCommandSafety('gh pr create --base dev --title "feat: x" --body "Refs #3636"', { branchConfig: twoBranchCfg }).decision,
+      'allow',
+    );
+    assert.equal(
+      evaluateCommandSafety('gh pr create --base main --title "release: train" --body "Closes #3636"', { branchConfig: twoBranchCfg }).decision,
+      'allow',
+    );
+    assert.equal(
+      evaluateCommandSafety('gh pr create --base main --title "feat: x" --body "Closes #10"', { branchConfig: parseBranchConfig(oneBranchCfgPath) }).decision,
+      'allow',
+    );
+    // Claude Code guard also denies Closes # into dev, while allowing command chaining.
+    const claudeDevDeny = runClaudePreToolGuardHook(JSON.stringify({
+      tool_name: 'Bash',
+      cwd: twoBranchRepo,
+      tool_input: { command: 'gh pr create --base dev --title "x" --body "Closes #77"' },
+    }));
+    assert.equal(claudeDevDeny?.hookSpecificOutput?.permissionDecision, 'deny');
+    assert.equal(
+      runClaudePreToolGuardHook(JSON.stringify({
+        tool_name: 'Bash',
+        cwd: twoBranchRepo,
+        tool_input: { command: 'git fetch origin && gh pr list --state open' },
+      })),
+      null,
+    );
+
+    // 3) Guard #2 (Antigravity only): narrow chaining guard with 0% FP on safe idioms.
+    assert.equal(evaluateCommandSafety('git fetch origin && gh pr list --state open').decision, 'deny');
+    assert.equal(evaluateCommandSafety('gh issue list; gh pr list').decision, 'deny');
+    assert.equal(evaluateCommandSafety('cd /tmp/repo && git fetch origin && git push origin feat/x').decision, 'deny');
+    assert.equal(evaluateCommandSafety('git fetch origin && git status').decision, 'deny');
+    assert.equal(evaluateCommandSafety('agentapi send-message abc hi && gh pr list').decision, 'deny');
+    // Safe idioms MUST stay allowed:
+    assert.equal(evaluateCommandSafety('cd /tmp/repo && git fetch origin').decision, 'allow');
+    assert.equal(evaluateCommandSafety('gh pr list --json number | jq "length"').decision, 'allow');
+    assert.equal(evaluateCommandSafety('gh pr view 123 || true').decision, 'allow');
+    assert.equal(evaluateCommandSafety('git status && git diff --stat').decision, 'allow');
+    assert.equal(evaluateCommandSafety('for n in 1 2; do gh issue view $n; done').decision, 'allow');
+    assert.equal(evaluateCommandSafety('python3 - <<\'EOF\'\nimport subprocess\nsubprocess.run(["gh", "pr", "list"])\nEOF').decision, 'allow');
+    assert.equal(evaluateCommandSafety('git commit -m "docs: never chain git fetch && gh pr list"').decision, 'allow');
+    assert.equal(splitTopLevelShellCommands('gh pr list --json number | jq ".[]"').length, 1);
+
+    // 4) PreInvocation one-shot post-compaction refresher (agy-po-compaction-reminder.mjs).
+    const poCid = '4c59d43c-39f7-446d-a3f1-d16f084f1e6e';
+    const subCid = '99999999-1111-2222-3333-444444444444';
+    writeFileSync(join(poStateDir, 'dos-rate-agy-gatekeeper.json'), JSON.stringify({
+      repo: 'DOS/Rate',
+      pos: [{ title: 'Rate Core Product Owner', conversationId: poCid, labels: [] }],
+    }), 'utf8');
+    assert.equal(isRegisteredPoConversation(poCid, poStateDir), true);
+    assert.equal(isRegisteredPoConversation(subCid, poStateDir), false);
+
+    const transcriptPath = join(dir, 'transcript.jsonl');
+    writeFileSync(transcriptPath, '{"step_index":1,"source":"USER","type":"USER_INPUT"}\n', 'utf8');
+    assert.equal(findLatestCompactionMarker(transcriptPath), '');
+    // Non-compacted transcript -> {} (0% cache impact).
+    assert.deepEqual(
+      runAgyCompactionReminderHook(JSON.stringify({
+        hookEventName: 'PreInvocation',
+        invocationNum: 0,
+        conversationId: poCid,
+        cwd: twoBranchRepo,
+        transcriptPath,
+        artifactDirectoryPath: artDir,
+      }), { poStateDir }),
+      {},
+    );
+
+    // Append real Antigravity CHECKPOINT compaction line -> fires ONCE on invocationNum=0.
+    writeFileSync(
+      transcriptPath,
+      '{"step_index":1,"source":"USER","type":"USER_INPUT"}\n{"step_index":2503,"source":"SYSTEM","type":"CHECKPOINT","status":"DONE","created_at":"2026-12-13T08:58:15Z","content":"# Resuming from a compaction"}\n',
+      'utf8',
+    );
+    // Mid-turn invocationNum=1 must NEVER fire.
+    assert.deepEqual(
+      runAgyCompactionReminderHook(JSON.stringify({
+        hookEventName: 'PreInvocation',
+        invocationNum: 1,
+        conversationId: poCid,
+        cwd: twoBranchRepo,
+        transcriptPath,
+        artifactDirectoryPath: artDir,
+      }), { poStateDir }),
+      {},
+    );
+    // Unregistered subagent must NEVER fire.
+    assert.deepEqual(
+      runAgyCompactionReminderHook(JSON.stringify({
+        hookEventName: 'PreInvocation',
+        invocationNum: 0,
+        conversationId: subCid,
+        cwd: twoBranchRepo,
+        transcriptPath,
+        artifactDirectoryPath: artDir,
+      }), { poStateDir }),
+      {},
+    );
+    // First turn after compaction for registered PO -> injects refresher ONCE.
+    const firstInject = runAgyCompactionReminderHook(JSON.stringify({
+      hookEventName: 'PreInvocation',
+      invocationNum: 0,
+      conversationId: poCid,
+      cwd: twoBranchRepo,
+      transcriptPath,
+      artifactDirectoryPath: artDir,
+    }), { poStateDir });
+    assert.ok(Array.isArray(firstInject.injectSteps) && firstInject.injectSteps.length === 1);
+    assert.match(firstInject.injectSteps[0].systemMessage.systemMessage, /CC-PO post-compaction refresher/);
+    assert.match(firstInject.injectSteps[0].systemMessage.systemMessage, /ROADMAP\.md/);
+    assert.match(firstInject.injectSteps[0].systemMessage.systemMessage, /Refs #<n>/);
+    // Second turn with same checkpoint -> {} (no repeat spam, zero cache bust).
+    assert.deepEqual(
+      runAgyCompactionReminderHook(JSON.stringify({
+        hookEventName: 'PreInvocation',
+        invocationNum: 0,
+        conversationId: poCid,
+        cwd: twoBranchRepo,
+        transcriptPath,
+        artifactDirectoryPath: artDir,
+      }), { poStateDir }),
+      {},
+    );
+    // Subsequent compaction checkpoint -> fires once again.
+    writeFileSync(
+      transcriptPath,
+      '{"step_index":3200,"source":"SYSTEM","type":"CHECKPOINT","status":"DONE","created_at":"2026-12-13T12:00:00Z","content":"# Resuming"}\n',
+      'utf8',
+    );
+    const secondInject = runAgyCompactionReminderHook(JSON.stringify({
+      hookEventName: 'PreInvocation',
+      invocationNum: 0,
+      conversationId: poCid,
+      cwd: twoBranchRepo,
+      transcriptPath,
+      artifactDirectoryPath: artDir,
+    }), { poStateDir });
+    assert.ok(Array.isArray(secondInject.injectSteps) && secondInject.injectSteps.length === 1);
+
+    // 5) Root hooks.json & Claude hooks/hooks.json registration checks.
+    const agyHooks = JSON.parse(read('plugins/cc-po/hooks.json'));
+    assert.match(
+      agyHooks['cc-po-compaction-reminder']?.PreInvocation?.[0]?.command ?? '',
+      /^sh \.\/hooks\/run-node-hook\.sh \.\/hooks\/agy-po-compaction-reminder\.mjs$/,
+    );
+    const claudeHooks = JSON.parse(read('plugins/cc-po/hooks/hooks.json'));
+    const bashEntry = claudeHooks.hooks.PreToolUse.find((e) => e.matcher === '^Bash$');
+    assert.ok(bashEntry.hooks.some((h) => h.if === 'Bash(gh pr create *)'));
+    assert.match(read('README.md'), /### Upgrading to 2\.27\.0/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

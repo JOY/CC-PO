@@ -8,6 +8,15 @@
       }
     ]
   },
+  "cc-po-compaction-reminder": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "sh ./hooks/run-node-hook.sh ./hooks/agy-po-compaction-reminder.mjs",
+        "timeout": 5
+      }
+    ]
+  },
   "cc-po-pre-tool-guard": {
     "PreToolUse": [
       {
