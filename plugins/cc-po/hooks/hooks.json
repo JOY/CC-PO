@@ -23,6 +23,12 @@
           },
           {
             "type": "command",
+            "if": "Bash(gh pr create *)",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/claude-pre-tool-guard.mjs\"",
+            "timeout": 5
+          },
+          {
+            "type": "command",
             "if": "Bash(go test *)",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/claude-pre-tool-guard.mjs\"",
             "timeout": 5

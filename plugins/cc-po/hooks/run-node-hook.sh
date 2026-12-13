@@ -28,7 +28,7 @@ if [ -n "$NODE_BIN" ] && [ -n "$SCRIPT" ]; then
 fi
 
 case "$SCRIPT" in
-  *session-start-po*) printf '{}\n' ;;
+  *session-start-po*|*compaction-reminder*) printf '{}\n' ;;
   *) printf '{"decision":"allow"}\n' ;;
 esac
 exit 0

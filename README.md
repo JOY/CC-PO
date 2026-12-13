@@ -1264,6 +1264,31 @@ Antigravity.
   open a PR, remove `swat:claude`, and hand back via
   `handoff: to=antigravity-po` for Antigravity PO acceptance and merge.
 
+### Upgrading to 2.27.0
+
+- **Zero-false-positive `PreToolUse` guards (`agy-pre-tool-guard.mjs` &
+  `claude-pre-tool-guard.mjs`):**
+  - Blocks `gh pr create` targeting the integration branch (`dev`) in 2-branch
+    repos (`integration_branch != production_branch`) when the PR body (inline,
+    heredoc, or `--body-file`) contains GitHub auto-closing keywords
+    (`Closes/Fixes/Resolves #<n>`), preventing issues from closing before
+    Production verification (both Antigravity and Claude Code).
+  - (Antigravity only) Blocks chaining `gh`, `agentapi`, `git fetch`,
+    `git push`, or `git ls-remote` with other substantive commands via
+    `&&`/`;`/`||`/newlines while preserving single `cd <dir> && <cmd>`,
+    pipes `|`, `|| true`, shell loops, and scripts.
+- **Cache-safe one-shot post-compaction refresher
+  (`agy-po-compaction-reminder.mjs`):** Registered on Antigravity
+  `PreInvocation`; strictly gated on `invocationNum === 0`, registered
+  top-level PO sessions, and a new compaction checkpoint (`"type":"CHECKPOINT"`
+  or `<CONTEXT_SUMMARY>`), so it never fires on normal turns (zero prompt-cache
+  penalty) and re-injects the 5 core PO invariants exactly once after context
+  compaction.
+- **Faster `0/N` idle-backlog wake (`gatekeeper-core.mjs`):** Lowered
+  `DEFAULT_HEARTBEAT_DISPATCHABLE_MINUTES` from `60` to `25` (`25m -> 50m ->
+  100m -> 360m`) so an idle PO with dispatchable open issues is nudged within
+  25 minutes.
+
 ## License
 
 [MIT](LICENSE)

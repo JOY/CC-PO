@@ -6,7 +6,7 @@ import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSyn
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-export const DEFAULT_HEARTBEAT_DISPATCHABLE_MINUTES = 60;
+export const DEFAULT_HEARTBEAT_DISPATCHABLE_MINUTES = 25;
 export const DEFAULT_HEARTBEAT_ACTIVE_MINUTES = 180;
 export const DEFAULT_HEARTBEAT_IDLE_MINUTES = 720;
 export const DEFAULT_SUBAGENT_STALL_MINUTES = 30;
@@ -1082,9 +1082,9 @@ export function evaluateSignals({
   // Signal 6: safety-heartbeat (replaces legacy quiet in multi-signal mode).
   // Gate on max(lastPlannerMs, prevSentAtMs) so a queued wake can never re-fire safety-heartbeat every 10m.
   // 4 tiers:
-  //   - backlog (0 healthy PRs, 0 subagents, >=1 dispatchable issue or stalled PR): 60m -> 120m -> 180m -> 360m
+  //   - backlog (0 healthy PRs, 0 subagents, >=1 dispatchable issue or stalled PR): 25m -> 50m -> 100m -> 360m
   //   - active (healthy open PRs or active subagents): 180m
-  //   - empty-brainstorm (one-shot 60m nudge after a line transitions to 0 PRs / 0 dispatchable work without a popup)
+  //   - empty-brainstorm (one-shot 25m nudge after a line transitions to 0 PRs / 0 dispatchable work without a popup)
   //   - idle (truly empty after one-shot brainstorm, or paused): 720m
   const idleMs = nowMs - lastPlannerMs;
   const heartbeatIdleMs = nowMs - Math.max(lastPlannerMs, prevSentAtMs);

@@ -192,10 +192,26 @@ Which model a sub-session gets, Orchestrator included: "Models and Orchestrator"
 ## Native hooks (`plugins/cc-po/hooks.json`)
 
 Antigravity loads native plugin hooks from the plugin root `hooks.json`
-(fail-open, 5-second timeout, zero model tokens) for **`PostToolUse`** and
-**`Stop`** only (`PostInvocation` is intentionally omitted so the hook never
-blocks every tool call in the agent loop):
+(fail-open, 5-second timeout, zero model tokens; `PostInvocation` is
+intentionally omitted so no hook runs after every tool round):
 
+- **`SessionStart` → `hooks/session-start-po.mjs`:** Emits a compact startup
+  reminder inside CC-PO repos.
+- **`PreInvocation` → `hooks/agy-po-compaction-reminder.mjs`:** Strictly gated
+  on `invocationNum === 0`, registered top-level PO conversations, and a new
+  compaction marker (`"type":"CHECKPOINT"` or `<CONTEXT_SUMMARY>`). Injects a
+  5-line PO checklist **once per compaction** (zero prompt-cache disruption on
+  normal turns).
+- **`PreToolUse` (`run_command`) → `hooks/agy-pre-tool-guard.mjs`:** Enforces
+  four low-false-positive invariants inside CC-PO repos:
+  1. `gh pr merge` requires `--match-head-commit <sha>`.
+  2. `go test` cannot combine `-race` with `-count > 1` locally.
+  3. `gh pr create` targeting `integration_branch` (`dev`) in a 2-branch repo
+     cannot contain `Closes/Fixes/Resolves #<n>` (use `Refs #<n>`).
+  4. `gh`, `agentapi`, `git fetch`, `git push`, and `git ls-remote` cannot be
+     chained with other substantive commands using `&&`/`;`/`||`/newlines
+     (allows single `cd <dir> && <cmd>`, pipes `|`, `|| true`, loops, and
+     scripts).
 - **`PostToolUse` (file write/edit tools) → `hooks/post-checkin-cap.mjs`:**
   Enforces the rolling `<= 6 KB` (`6144` bytes) cap on `*-po-checkin.md` files
   by atomically rotating older completed/archived history into a sibling

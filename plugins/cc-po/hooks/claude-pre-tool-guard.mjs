@@ -3,11 +3,13 @@
 // Reuses evaluateCommandSafety() from agy-pre-tool-guard.mjs to enforce:
 //   1. `gh pr merge` must include `--match-head-commit`
 //   2. `go test` must not combine `-race` with `-count > 1` locally
+//   3. `gh pr create` targeting `dev` in a 2-branch repo must use `Refs #<n>`, not `Closes/Fixes/Resolves #<n>`
+// (Single-command chaining guard is Antigravity-only and disabled here.)
 // Strictly fail-open: prints nothing (exit 0) outside CC-PO repos, on allowed
 // commands, or on any error so normal permission flow continues untouched.
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { evaluateCommandSafety } from './agy-pre-tool-guard.mjs';
+import { evaluateCommandSafety, parseBranchConfig } from './agy-pre-tool-guard.mjs';
 import { findPoConfig } from './session-start-po.mjs';
 
 export function runHook(rawStdin, fallbackCwd = process.cwd()) {
@@ -27,7 +29,12 @@ export function runHook(rawStdin, fallbackCwd = process.cwd()) {
   if (!found) return null;
 
   const cmd = payload?.tool_input?.command ?? payload?.toolCall?.args?.CommandLine ?? '';
-  const verdict = evaluateCommandSafety(cmd);
+  const branchConfig = parseBranchConfig(found.configPath);
+  const verdict = evaluateCommandSafety(cmd, {
+    enforceSingleCommands: false,
+    branchConfig,
+    cwd,
+  });
   if (verdict?.decision === 'deny') {
     return {
       hookSpecificOutput: {
