@@ -827,9 +827,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.27.0 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.27.0');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.27.0');
+test('the version is 2.27.1 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.27.1');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.27.1');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -5100,7 +5100,7 @@ test('2.22.1 --as-user unlocks unanswered status=ok probes and run-node-hook.sh 
 // 2.22.2: One-shot 60m empty-brainstorm wake when an active line transitions to 0 PRs + 0 dispatchable work,
 // then drops cleanly back to the 720m idle tier without spamming.
 test('2.22.2 one-shot 60m empty-brainstorm wake on active->empty transition, then 720m idle tier', () => {
-  assert.equal(WAKE_PROMPT_VERSION, 6);
+  assert.ok(WAKE_PROMPT_VERSION >= 6);
   const t0 = Date.parse('2026-12-06T11:00:00Z');
   const poId = '8398848f-8ede-4027-bb91-9c0958fd2d7f';
   const ownerIssue = {
@@ -5657,6 +5657,82 @@ test('2.27.0 zero-FP PreToolUse guards, post-compaction PreInvocation refresher,
     const bashEntry = claudeHooks.hooks.PreToolUse.find((e) => e.matcher === '^Bash$');
     assert.ok(bashEntry.hooks.some((h) => h.if === 'Bash(gh pr create *)'));
     assert.match(read('README.md'), /### Upgrading to 2\.27\.0/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('2.27.1 detects 0-tool bare-dash wake collapse and breaks loop automatically via --as-user', () => {
+  assert.equal(WAKE_PROMPT_VERSION, 7);
+  const agyGkSrc = read('plugins/cc-po/skills/product-owner/agy-gatekeeper.mjs');
+  assert.match(agyGkSrc, /NEVER reply bare "—"/);
+  assert.doesNotMatch(agyGkSrc, /end with "—"/);
+
+  const dir = mkdtempSync(join(tmpdir(), 'cc-po-2271-'));
+  try {
+    const brainDir = join(dir, 'brain');
+    const cid = 'ce056f59-1111-2222-3333-444444444444';
+    const logsDir = join(brainDir, cid, '.system_generated', 'logs');
+    mkdirSync(logsDir, { recursive: true });
+    const tPath = join(logsDir, 'transcript.jsonl');
+
+    // 1) Two consecutive gatekeeper wakes answered with bare "—" and 0 tool calls -> consecutiveZeroToolWakes === 2.
+    writeFileSync(tPath, [
+      JSON.stringify({ step_index: 1, type: 'SYSTEM_MESSAGE', status: 'DONE', created_at: '2026-12-13T21:00:00Z', content: 'Gatekeeper wake at 2026-12-13T21:00:00Z (reasons: pr-state-changed).' }),
+      JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-13T21:00:01Z', content: '—' }),
+      JSON.stringify({ step_index: 3, type: 'SYSTEM_MESSAGE', status: 'DONE', created_at: '2026-12-13T22:00:00Z', content: 'Gatekeeper wake at 2026-12-13T22:00:00Z (reasons: pr-state-changed).' }),
+      JSON.stringify({ step_index: 4, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-13T22:00:01Z', content: '—' }),
+    ].join('\n') + '\n', 'utf8');
+
+    const inspZombie = inspectConversation(brainDir, cid, Date.parse('2026-12-13T23:00:00Z'), { readTurnStatus: false });
+    assert.equal(inspZombie.consecutiveZeroToolWakes, 2);
+
+    // 2) evaluateGatekeeper surfaces consecutiveZeroToolWakes and appends PATTERN-BREAKER directive.
+    const po = { title: 'DOSafe PO', conversationId: cid, label: 'line:dosafe' };
+    const evalOut = evaluateGatekeeper({
+      config: { repo: 'DOS/DOS.AI', owner: 'JOY', pos: [po], heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
+      poInspections: new Map([['DOSafe PO', { po: inspZombie, subSessions: [] }]]),
+      restartTimes: {},
+      openPrs: [],
+      openIssues: [{ number: 9001, state: 'OPEN', labels: [{ name: 'line:dosafe' }], updatedAt: '2026-12-13T20:00:00Z', comments: [] }],
+      prevState: { poStates: {} },
+      nowMs: Date.parse('2026-12-13T23:00:00Z'),
+    });
+    assert.equal(evalOut.actions.length, 1);
+    assert.equal(evalOut.actions[0].consecutiveZeroToolWakes, 2);
+    assert.match(evalOut.actions[0].message, /PATTERN-BREAKER: your previous 2 gatekeeper wake\(s\) ended with 0 tool calls/);
+
+    // 3) resolveRecoverySendOptions escalates to --as-user on ANY trigger when consecutiveZeroToolWakes >= 1.
+    assert.deepEqual(
+      resolveRecoverySendOptions({ reasons: ['pr-state-changed'], consecutiveZeroToolWakes: 2, lastTurnStatus: 'ok' }, {}, {}),
+      { asUser: true, model: '' },
+    );
+    assert.deepEqual(
+      resolveRecoverySendOptions({ reasons: ['pr-state-changed'], consecutiveZeroToolWakes: 2, lastTurnStatus: 'ok' }, {}, { recoveryAsUserOnError: false }),
+      { asUser: false, model: '' },
+    );
+
+    // 4) Running a real tool (GENERIC step) between wake and PLANNER_RESPONSE resets consecutiveZeroToolWakes to 0.
+    writeFileSync(tPath, [
+      JSON.stringify({ step_index: 1, type: 'SYSTEM_MESSAGE', status: 'DONE', created_at: '2026-12-13T21:00:00Z', content: 'Gatekeeper wake at 2026-12-13T21:00:00Z (reasons: pr-state-changed).' }),
+      JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-13T21:00:01Z', content: '—' }),
+      JSON.stringify({ step_index: 3, type: 'SYSTEM_MESSAGE', status: 'DONE', created_at: '2026-12-13T22:00:00Z', content: 'Gatekeeper wake at 2026-12-13T22:00:00Z (reasons: pr-state-changed).' }),
+      JSON.stringify({ step_index: 4, type: 'GENERIC', source: 'MODEL', status: 'DONE', created_at: '2026-12-13T22:00:03Z', content: 'Command exited with code 0' }),
+      JSON.stringify({ step_index: 5, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-13T22:00:05Z', content: '⏳ 1/5 · PR #10 CI đang chạy.' }),
+    ].join('\n') + '\n', 'utf8');
+    const inspHealthy = inspectConversation(brainDir, cid, Date.parse('2026-12-13T23:00:00Z'), { readTurnStatus: false });
+    assert.equal(inspHealthy.consecutiveZeroToolWakes, 0);
+
+    // 5) Real human USER_INPUT also resets consecutiveZeroToolWakes to 0.
+    writeFileSync(tPath, [
+      JSON.stringify({ step_index: 1, type: 'SYSTEM_MESSAGE', status: 'DONE', created_at: '2026-12-13T21:00:00Z', content: 'Gatekeeper wake at 2026-12-13T21:00:00Z (reasons: pr-state-changed).' }),
+      JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-13T21:00:01Z', content: '—' }),
+      JSON.stringify({ step_index: 3, type: 'USER_INPUT', status: 'DONE', created_at: '2026-12-13T22:00:00Z', content: 'Sao im re rồi?' }),
+      JSON.stringify({ step_index: 4, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-13T22:00:05Z', content: '💬 TRẢ LỜI: ...' }),
+    ].join('\n') + '\n', 'utf8');
+    const inspHuman = inspectConversation(brainDir, cid, Date.parse('2026-12-13T23:00:00Z'), { readTurnStatus: false });
+    assert.equal(inspHuman.consecutiveZeroToolWakes, 0);
+    assert.match(read('README.md'), /### Upgrading to 2\.27\.1/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

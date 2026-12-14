@@ -219,6 +219,9 @@ export function inspectConversation(brainDir, conversationId, nowMs = Date.now()
   let lastStep = null;
   let lastPlannerMs = null;
   let consecutiveUnansweredWakes = 0;
+  let consecutiveZeroToolWakes = 0;
+  let inGatekeeperWakeTurn = false;
+  let sawToolInWakeTurn = false;
   let lastWakeAtMs = null;
   let lastErrorType = null;
   let sentMessageInCurrentTurn = false;
@@ -243,6 +246,8 @@ export function inspectConversation(brainDir, conversationId, nowMs = Date.now()
 
     if (stepType === 'PLANNER_RESPONSE') {
       const isErrStatus = ERROR_STEP_STATUSES.has(stepStatus);
+      const hasToolCalls = Array.isArray(step.tool_calls) && step.tool_calls.length > 0;
+      const hasTextContent = typeof step.content === 'string' && step.content.trim().length > 0;
       if (!isErrStatus) {
         if (createdMs !== null) lastPlannerMs = createdMs;
         consecutiveUnansweredWakes = 0;
@@ -250,6 +255,18 @@ export function inspectConversation(brainDir, conversationId, nowMs = Date.now()
         lastErrorType = null;
         askedUserPending = false;
         pendingAskStepIndex = null;
+        if (hasToolCalls) {
+          if (inGatekeeperWakeTurn) sawToolInWakeTurn = true;
+          consecutiveZeroToolWakes = 0;
+        } else if (inGatekeeperWakeTurn && hasTextContent) {
+          if (sawToolInWakeTurn) {
+            consecutiveZeroToolWakes = 0;
+          } else {
+            consecutiveZeroToolWakes += 1;
+          }
+          inGatekeeperWakeTurn = false;
+          sawToolInWakeTurn = false;
+        }
       } else {
         lastErrorType = classifyErrorText(step.content || step.error || stepStatus);
       }
@@ -289,14 +306,21 @@ export function inspectConversation(brainDir, conversationId, nowMs = Date.now()
       }
       if (WAKE_STEP_TYPES.has(stepType)) {
         sentMessageInCurrentTurn = false;
-        if (stepType === 'USER_INPUT') {
-          askedUserPending = false;
-          pendingAskStepIndex = null;
-        }
         if (isGatekeeperWakeText(step.content, stepType)) {
           consecutiveUnansweredWakes += 1;
+          inGatekeeperWakeTurn = true;
+          sawToolInWakeTurn = false;
           if (createdMs !== null) lastWakeAtMs = createdMs;
+        } else if (stepType === 'USER_INPUT') {
+          askedUserPending = false;
+          pendingAskStepIndex = null;
+          inGatekeeperWakeTurn = false;
+          sawToolInWakeTurn = false;
+          consecutiveZeroToolWakes = 0;
         }
+      } else if (stepType === 'GENERIC' || String(step.source ?? '').toUpperCase() === 'MODEL') {
+        if (inGatekeeperWakeTurn) sawToolInWakeTurn = true;
+        consecutiveZeroToolWakes = 0;
       }
 
       if ((pendingByStepIndex.size > 0 || pendingSubagentQueue.length > 0) && typeof step.content === 'string') {
@@ -379,6 +403,7 @@ export function inspectConversation(brainDir, conversationId, nowMs = Date.now()
     mtimeRunning,
     isRunning: freshStepRunning || mtimeRunning,
     consecutiveUnansweredWakes,
+    consecutiveZeroToolWakes,
     lastWakeAtMs,
     lastErrorType,
     lastTurnStatus,
@@ -422,7 +447,12 @@ function buildWakeMessage({ po, config, evalResult, restartTimes, nowIso, useMul
       .join('; ')
     : 'none';
 
-  let message = `Gatekeeper wake at ${nowIso} (reasons: ${reasons.join(', ')}). Ready PRs of your line: ${readyText}. Idle sub-sessions of your line: ${idleText}. Do one short turn: merge or review the ready PRs, feed or archive the idle sub-sessions, resume work a crash cut off, answer messages. Then end the turn. Keep no check-in schedule loop: the gatekeeper and real events wake you. Your check-in file is ${po.checkInFile || 'none'}; use the one you already keep if it differs. Read only what this needs. Quiet-turn rule: if nothing new for ${owner}, end with "—" or one ultra-short line (no progress paragraphs); put milestones/Q&A recaps only in your final turn-end message.`;
+  let message = `Gatekeeper wake at ${nowIso} (reasons: ${reasons.join(', ')}). Ready PRs of your line: ${readyText}. Idle sub-sessions of your line: ${idleText}. Do one short turn: merge or review the ready PRs, feed or archive the idle sub-sessions, resume work a crash cut off, answer messages. Then end the turn. Keep no check-in schedule loop: the gatekeeper and real events wake you. Your check-in file is ${po.checkInFile || 'none'}; use the one you already keep if it differs. Read only what this needs. Quiet-turn rule: NEVER reply bare "—" and NEVER end with 0 tool calls — always run at least one live verification tool (manage_subagents, gh pr list, or gh issue list) first; if nothing new for ${owner} after checking, end with one concrete status line (e.g. "⏳ 2/5 · PR #123 CI running") and put milestones/Q&A recaps only in your final turn-end message.`;
+
+  const zeroToolWakes = Number(evalResult?.consecutiveZeroToolWakes ?? 0) || 0;
+  if (zeroToolWakes >= 1) {
+    message += ` PATTERN-BREAKER: your previous ${zeroToolWakes} gatekeeper wake(s) ended with 0 tool calls (bare dash collapse). Do NOT reply "—". You MUST call manage_subagents and gh pr list / gh issue list right now, dispatch or unblock open work, or call ask_question popup if waiting on ${owner}.`;
+  }
 
   if (useMultiSignal) {
     if (changedPrs.length > 0) {
@@ -561,10 +591,11 @@ export function evaluateGatekeeper({
       continue;
     }
 
+    const consecutiveZeroToolWakes = Number(inspection.po.consecutiveZeroToolWakes) || 0;
     const message = buildWakeMessage({
       po,
       config,
-      evalResult,
+      evalResult: { ...evalResult, consecutiveZeroToolWakes },
       restartTimes,
       nowIso,
       useMultiSignal,
@@ -576,6 +607,7 @@ export function evaluateGatekeeper({
       reasons: evalResult.reasons,
       signals: evalResult.signals,
       consecutiveUnansweredWakes: evalResult.consecutiveUnansweredWakes,
+      consecutiveZeroToolWakes,
       shouldAlertBackoff: evalResult.shouldAlertBackoff,
       shouldAlertWaitingForUser: evalResult.shouldAlertWaitingForUser,
       lastTurnStatus: evalResult.lastTurnStatus,
@@ -919,6 +951,12 @@ export function buildSendMessageArgs(prefixArgs, conversationId, message, { asUs
 }
 
 export function resolveRecoverySendOptions(action, poConfig = {}, config = {}) {
+  // Break LLM 0-tool bare-dash collapse loops by delivering the next wake as a
+  // real USER_INPUT (--as-user) turn regardless of which trigger fired.
+  const zeroToolWakes = Number(action?.consecutiveZeroToolWakes) || 0;
+  if (zeroToolWakes >= 1 && config?.recoveryAsUserOnError !== false) {
+    return { asUser: true, model: '' };
+  }
   const isRecoveryProbe = Array.isArray(action?.reasons) && action.reasons.includes('quota-recovery-probe');
   if (!isRecoveryProbe) return { asUser: false, model: '' };
   const unanswered = Number(action.consecutiveUnansweredWakes) || 0;
