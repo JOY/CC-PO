@@ -72,9 +72,14 @@ skill.
   resolved.
 - claim_gate: none
 - external_review_app: none
-- local_reviews: `codex review -c model_reasoning_effort=<subagent_effort>
-  --base origin/main` where the Codex CLI is installed (the level is
-  `subagent_effort` below), then a fresh-context subagent review.
+- local_reviews: `codex review -c model_reasoning_effort=xhigh --base origin/main`
+  (`gpt-6.3-astra`, `D-041`) where the Codex CLI is installed, launched once
+  pre-PR in parallel with fresh-context subagent review ONLY for
+  high-risk/`critical` PRs, Production promotions, and
+  production/security/billing/release specs/plans/ADRs/runbooks (skip
+  `codex review` on normal/`standard`/docs PRs and post-PR fix rounds; review
+  fix deltas via fresh-context subagent + GitHub bots; fall back to
+  fresh-context subagent review on quota exhaustion).
 - shared_core_review: none
 - shared_core_wait: none
 - shared_core_label: none

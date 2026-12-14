@@ -38,3 +38,13 @@ test('the Codex skill carries the shared-core wait limit, label and valid-review
   assert.match(skill, /`## Shared-core review \(stand-in\)`/);
   assert.match(skill, /Both keys apply only when `shared_core_review` is set/);
 });
+
+test('the Codex plugin carries D-041 single pre-PR xhigh codex review rules', () => {
+  const skill = read('plugins/cc-po-codex/skills/product-owner/SKILL.md');
+  const worker = read('plugins/cc-po-codex/skills/product-owner/worker.md');
+  for (const text of [skill, worker]) {
+    assert.match(text, /codex review -c model_reasoning_effort=xhigh --base <branch>/);
+    assert.match(text, /D-041/);
+  }
+  assert.match(skill, /keep `subagent_effort` unchanged/);
+});
