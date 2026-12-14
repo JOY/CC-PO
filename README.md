@@ -44,9 +44,12 @@ committed file, `docs/product-owner-config.md`.
 - Optional reviewers. The skills run whatever your config lists in
   `local_reviews`; without any, sessions use a fresh-context subagent
   review. The [Codex plugin for Claude Code](https://github.com/openai/codex-plugin-cc)
-  and its CLI work well as one of them (agents run
-  `codex review -c model_reasoning_effort=<level> --base origin/<branch>`, with the level
-  from `subagent_effort`).
+  and its CLI work well as one of them (under `D-041`, agents run
+  `codex review -c model_reasoning_effort=xhigh --base origin/<branch>` once
+  pre-PR in parallel with fresh-context subagent review for high-risk/`critical`
+  PRs, Production promotions, and production/security/billing/release
+  specs/plans/ADRs/runbooks, skipping `standard`/docs PRs and post-PR fix-round
+  re-runs; in-process subagents keep `subagent_effort`).
 
 ## Install
 
@@ -108,8 +111,10 @@ What stays the same and what differs on Antigravity:
   Allowlist for those prefixes.
 - **Model, effort and shared gatekeeper.** Running conversations and
   subagents keep their initial model, and session effort reconciliation is
-  skipped silently without cluttering the digest (Codex CLI reviews still
-  receive `-c model_reasoning_effort=<subagent_effort>`). Sub-sessions inherit
+  skipped silently without cluttering the digest (local Codex CLI reviews
+  receive `-c model_reasoning_effort=xhigh` once pre-PR for high-risk/`critical`
+  PRs and promotions per `D-041`, while in-process subagents keep
+  `subagent_effort`). Sub-sessions inherit
   the PO's model unless `agent_model` (or an `Antigravity:` note on it) pins
   `flash_lite`, `flash` or `pro`, so a PO the owner runs on `Orchestrator
   (Carbon)` or `Orchestrator (Argon)` gets Orchestrator's own routing to
@@ -311,12 +316,14 @@ Adjust it if your integration branch uses another merge method.
   already summarised.
 - **Sub-session model and effort (optional).** `agent_model` and
   `agent_effort` set the model and effort the PO passes to `start_session`
-  for each sub-session, and `subagent_effort` the effort of their subagents
-  and reviews (default: `agent_effort`). Left out, a sub-session inherits the
-  PO's own. When a setting changes, the PO moves a running sub-session with
-  `set_session_model` and `set_session_effort`. A Codex review gets its level
-  on the command line (`-c model_reasoning_effort=<level>`), so it does not
-  depend on the machine's `~/.codex/config.toml`.
+  for each sub-session, and `subagent_effort` the effort of their in-process
+  subagents and non-Codex reviews (default: `agent_effort`). Left out, a
+  sub-session inherits the PO's own. When a setting changes, the PO moves a
+  running sub-session with `set_session_model` and `set_session_effort`. Under
+  `D-041`, a local Codex review gets `-c model_reasoning_effort=xhigh` on the
+  command line (single pre-PR parallel pass for high-risk/`critical` PRs and
+  promotions, skipping `standard`/docs PRs and post-PR fix-round re-runs), so
+  it does not depend on the machine's `~/.codex/config.toml`.
   A session the PO starts above `agent_effort` for one hard task (an exception
   your `agent_effort` note allows) is recorded as `Effort exception: <level>,
   <reason>` in its brief and in the PO's handoff file, and the PO's effort

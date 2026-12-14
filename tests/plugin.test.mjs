@@ -562,16 +562,20 @@ test('the repository root is found by its .git entry', () => {
   assert.doesNotMatch(read('plugins/cc-po/skills/product-owner/check-config.mjs'), /child_process/);
 });
 
-// A Codex review reads its effort from ~/.codex/config.toml unless the command
-// line sets it, so the skill and the sample config both carry the per-run
-// override, and a PO may re-enable its approved watchdog in any turn.
-test('a Codex review is run at subagent_effort and an approved watchdog is re-enabled in any turn', () => {
+// A Codex review passes -c model_reasoning_effort=xhigh (D-041) once pre-PR
+// in parallel with fresh-context review for critical/promotions while
+// keeping subagent_effort for subagents, and an approved watchdog is
+// re-enabled in any turn.
+test('a Codex review uses xhigh single pre-PR pass per D-041 while subagents keep subagent_effort and an approved watchdog is re-enabled in any turn', () => {
   const skill = readSkillBundle().replace(/\r\n/g, '\n').replace(/\n\s*/g, ' ');
-  assert.match(skill, /codex review -c model_reasoning_effort=<level> --base <branch>/);
+  assert.match(skill, /codex review -c model_reasoning_effort=xhigh --base <branch>/);
+  assert.match(skill, /In-process subagents run at `subagent_effort`/);
+  assert.match(skill, /concurrently in parallel with the fresh-context subagent pass/);
   assert.match(skill, /Re-enabling the PO's own existing watchdog is not a new approval: where the approval above is on record, the PO does it in any turn/);
   assert.match(skill, /Creating or retargeting a watchdog, enabling one the owner has not approved/);
   const { values } = parseConfig(read('plugins/cc-po/skills/setup/sample-config.md'));
-  assert.match(values.local_reviews, /codex review -c model_reasoning_effort=<subagent_effort> --base origin\/main/);
+  assert.match(values.local_reviews, /codex review -c model_reasoning_effort=xhigh --base origin\/main/);
+  assert.equal(values.subagent_effort, 'high');
 });
 
 // A deliberate per-task effort exception must not be reset to agent_effort by the

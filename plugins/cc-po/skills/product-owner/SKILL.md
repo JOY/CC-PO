@@ -13,11 +13,11 @@ a sub-session needs from the owner reaches the owner through the PO chat.
 
 ## Reference guides (read when needed)
 
-- [Wake-ups, gatekeeper, watchdog, and monitor retries](./references/wake-ups.md) (`po_wake`, check-in, `claude-gatekeeper-eval.mjs`, `claude-gatekeeper-preflight.mjs`, heartbeats, `set_monitor`)
-- [Sprint review and scope audit](./references/sprint-review.md) (`sprint_review: on`, Part A/B, snapshot, report PR)
-- [Promotions, Production steps, and peer POs](./references/promotions-and-peers.md) (`shared_core_review`/`wait`/`label`, runbooks, deploy gates)
-- [PO handoff, parallel POs, and check-in cap](./references/handoff-and-parallel.md) (`po_labels`, `peer_po_cover_wait`, `peer_po_issue_cover_wait`, `<= 6 KB` cap, `po_handoff`, exceptions)
-- [Antigravity host orchestration and models](./references/antigravity-host.md) (`run_workflow`, `swarm(models)`, `po-model-advisor.mjs`, 10m `agy-gatekeeper.mjs`, `hooks.json`)
+- [Wake-ups, gatekeeper, watchdog, and monitor retries](./references/wake-ups.md)
+- [Sprint review and scope audit](./references/sprint-review.md)
+- [Promotions, Production steps, and peer POs](./references/promotions-and-peers.md)
+- [PO handoff, parallel POs, and check-in cap](./references/handoff-and-parallel.md)
+- [Antigravity host orchestration and models](./references/antigravity-host.md)
 
 ## The config
 
@@ -78,7 +78,7 @@ Fill empty issue/board fields (`issue_types`, `org_priority_field`, `org_effort_
 - **Per-task model & effort:** Pass `model: <agent_model>` and `effort: <agent_effort>` (omitting `none`/absent keys). Code/docs/pricing/config work stays on `agent_model` at `agent_effort` (or a recorded effort exception). Never exceed the PO's own model/effort. On a start error naming `model`/`effort`, retry once without that setting and report. Check `get_session` after start: never try to raise a capped session; note the shortfall once in digest and issue comment (never starting with `effort-exception:` / `model-exception:`). Move drifted running sessions with `set_session_model` / `set_session_effort`, skipping sessions with active exceptions ([Handoff](./references/handoff-and-parallel.md)).
   - **Effort exception:** Only when `agent_effort` note permits (`Exception: <level> ...`) and `level <= PO effort`: record `Effort exception: <level>, <reason>` in brief, issue comment `effort-exception: <level> session=<id> reason=<why>`, and handoff file (if `po_handoff: on`); end with `effort-exception: ended session=<id> reason=<why>`.
   - **Model exception:** Only for read-only lookups/searches under a current owner decision (never edits, security, money, migrations, credentials, Production): record `Model exception: <model>, <effort>, <decision id>` in brief and `model-exception: <model> <effort> session=<id> decision=<id>` comment; end with `model-exception: ended session=<id> reason=<why>`.
-- **Subagents & Codex reviews:** Run at `subagent_effort` (`codex review -c model_reasoning_effort=<level> --base <branch>`).
+- **Subagents & Codex reviews (`D-041`):** In-process subagents run at `subagent_effort`. Run `codex review -c model_reasoning_effort=xhigh --base <branch>` (`gpt-6.3-astra`) once pre-PR, concurrently in parallel with the fresh-context subagent pass, ONLY for critical/high-risk PRs, promotions & prod/security/billing/release docs; skip standard/docs & post-PR fix re-runs; quota fallback uses subagent review ([Promotions](./references/promotions-and-peers.md)).
 - **Self-contained brief sections:**
   - **Task:** issue link, summary, acceptance.
   - **Effort exception / Model exception:** include only when active; omit otherwise.

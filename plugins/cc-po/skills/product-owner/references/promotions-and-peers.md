@@ -199,10 +199,19 @@ above.
   a second Production step with its own approval. A promotion is deployed only
   once every step that moves traffic has run and been verified.
 - Two review rounds, both required:
-  1. Before opening the promotion PR, a local review of the promotion branch
-     against `production_branch` (`promotion_reviews`), with the findings
-     handled. The commits' own reviews on the integration branch do not replace
-     it, because what ships is the combined diff against the Production branch.
+  1. Before opening the promotion PR, a single pre-PR local review of the
+     promotion branch against `production_branch` (`promotion_reviews`, e.g.,
+     `codex review -c model_reasoning_effort=xhigh --base origin/<production_branch>`
+     on `gpt-6.3-astra` per `D-041`), launched concurrently in parallel with a
+     fresh-context subagent pass on the same committed diff, with the verified
+     findings handled in one batch before opening the PR. Keep post-PR fix
+     rounds delta-only (fresh-context subagent + GitHub PR bots) without
+     re-running full-branch `codex review` unless high-risk scope changes
+     materially; on OpenAI Pro quota exhaustion, disclose once and fall back
+     immediately to dual fresh-context subagent review without loop-retrying
+     (while keeping `subagent_effort` unchanged for in-process subagents). The
+     commits' own reviews on the integration branch do not replace it, because
+     what ships is the combined diff against the Production branch.
   2. The PR review on GitHub: the bots, every thread answered and resolved,
      every check green (not only the required ones), and the
      `external_review_app` approval on the final head where the config has one.

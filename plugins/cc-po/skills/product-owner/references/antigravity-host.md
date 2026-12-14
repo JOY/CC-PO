@@ -130,8 +130,16 @@ Which model a sub-session gets, Orchestrator included: "Models and Orchestrator"
   the switch in its check-in.
 - **Effort skip.** Antigravity has no session effort API. Skip session effort
   reconciliation and effort exceptions silently (they need no owner action).
-  Keep `-c model_reasoning_effort=<subagent_effort>` on `codex review` when
-  `local_reviews` uses Codex CLI.
+  Keep `-c model_reasoning_effort=xhigh` (`gpt-6.3-astra`, `D-041`) on `codex review`
+  when `local_reviews` uses Codex CLI as a single pre-PR pass (launched
+  concurrently in parallel with fresh-context `research` review on the same
+  committed diff) ONLY for high-risk/`critical` PRs, Production promotions, and
+  production/security/billing/release specs/plans/ADRs/runbooks; skip
+  `codex review` on normal/`standard`/docs PRs, keep post-PR fix rounds
+  delta-only without full-branch `codex review` re-runs unless high-risk scope
+  changes materially, and fall back immediately to `research` subagent review
+  without loop-retrying on quota exhaustion (keeping `subagent_effort` unchanged
+  for in-process subagents).
 
 ## Sidecar automations and multi-profile `agy-gatekeeper.mjs`
 
