@@ -123,7 +123,7 @@ export function buildPostCompactionRefresher(configRelativePath = 'docs/product-
     '2. Single-command hygiene (Antigravity): run `gh`, `agentapi`, `git fetch`, `git push`, and `git ls-remote` as separate `run_command` calls (no `&&`/`;` chaining).',
     '3. Branch & merge discipline: `dev` PRs use `Refs #<n>` (never `Closes/Fixes`); subagents own their own claim and merge into `dev` after PO posts `PO acceptance: merge at <40-char sha>` (PO merges directly for Prod `dev -> main`, `swat:claude` PRs, or orphan/peer recovery).',
     '4. Issue quality: new task/feature issues include all 5 spec sections (`## Goal`, `## Requirements`, `## Approach`, `## Acceptance`, `## Files`), Project `Size`, and `area:*` where it fits.',
-    '5. Owner UX: always use `ask_question` popup (Vietnamese, `(Recommended)` first) for decisions, emit an uncollapsed Q&A recap at turn end, and keep quiet waiting turns to `—` or `⏳`.',
+    '5. Owner UX: always use `ask_question` popup (Vietnamese, `(Recommended)` first) for decisions, emit an uncollapsed Q&A recap at turn end, and keep quiet waiting turns to one concrete `⏳ <state>` line after live tool checks (never bare `—`).',
   ].join('\n');
 }
 

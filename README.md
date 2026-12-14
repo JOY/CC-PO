@@ -1289,6 +1289,23 @@ Antigravity.
   100m -> 360m`) so an idle PO with dispatchable open issues is nudged within
   25 minutes.
 
+### Upgrading to 2.27.1
+
+- **Eliminated LLM bare-dash (`—`) zero-tool collapse loop:**
+  - Removed the `end with "—"` instruction from `agy-gatekeeper.mjs`,
+    `claude-gatekeeper-eval.mjs`, `AGENTS.md`, `references/antigravity-host.md`,
+    and `hooks/agy-po-compaction-reminder.mjs` (which caused POs to fall into
+    0-second, 0-tool `SYSTEM_MESSAGE -> "—"` repetition loops across 3–17
+    consecutive wakes). Quiet waiting turns now require at least one live
+    verification tool call and end with a concrete one-line `⏳ <state>` status.
+  - Added structural `consecutiveZeroToolWakes` detection in
+    `inspectConversation()` (`agy-gatekeeper.mjs`): when a PO responds to a
+    gatekeeper wake with zero tool calls, the next wake automatically delivers
+    via `--as-user` (`USER_INPUT`) with a `PATTERN-BREAKER:` directive to break
+    the repetition attractor without owner intervention.
+  - Bumped `WAKE_PROMPT_VERSION` from `6` to `7` so POs throttled under older
+    wake prompts wake cleanly on the new directive.
+
 ## License
 
 [MIT](LICENSE)

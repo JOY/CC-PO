@@ -24,4 +24,4 @@ Applies to `cc-po` (`product-owner`, `task-claim`, `setup`), POs, and sub-sessio
 - **Slots & Context:** Up to 5 concurrent sub-sessions on Antigravity (Claude stays 3). Broad reads via `research`/`flash` or `run_workflow`; `/compact` ~100K–120K. Root `hooks.json`: `<= 6 KB` check-in + `Stop` status.
 - **Equal PO & Prod Gate:** Antigravity/Claude POs have equal authority (cover merges/promotions via `peer_po_cover_wait`, 60m, or quota stop); never `done:` runtime issues before Prod.
 - **Commands & Restarts:** Run `agentapi`, `gh`, `git fetch`/`push`/`ls-remote` singly; prompt **Turbo**/allowlist if blocked. Revive via `send_message`.
-- **Asking JOY:** `ask_question` popup (Vietnamese, rec first). Subagents ping PO only on done/blocked/decision. Answers & Q&A recaps go at turn end (no trailing tools, no collapse); quiet waits: `—`/`⏳`.
+- **Asking JOY:** `ask_question` popup (Vietnamese, rec first). Subagents ping PO only on done/blocked/decision. Answers & Q&A recaps go at turn end (no trailing tools, no collapse); quiet waits: 1-line `⏳` (no `—`).
