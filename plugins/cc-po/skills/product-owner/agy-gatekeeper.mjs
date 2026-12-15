@@ -17,6 +17,7 @@
 //     "heartbeatIdleMinutes": 720,     (optional; default 720 in multi-signal mode)
 //     "subagentStallMinutes": 30,      (optional; default 30)
 //     "debounceSeconds": 90,           (optional; default 90)
+//     "recoveryFallbackModel": "gemini-4-neon-high", (optional; exact model ID on quota recovery)
 //     "activeMinutes": 60,             (legacy window when multiSignal is not enabled)
 //     "pos": [
 //       { "title": "<PO session>", "conversationId": "<uuid>", "label": "line:<slug>", "checkInFile": "<path>" }
@@ -527,7 +528,7 @@ function buildWakeMessage({ po, config, evalResult, restartTimes, nowIso, useMul
     if (lastContextTokens >= highContextThreshold) {
       const kTokens = Math.round(lastContextTokens / 1000);
       const kThresh = Math.round(highContextThreshold / 1000);
-      message += ` High-context reminder: this PO session is at ~${kTokens}K tokens (threshold ${kThresh}K). Keep this turn lean (delegate reads to research/flash subagents), keep your check-in file <= 6 KB, and remind ${owner} in your next visible update or ask_question popup to run /compact so context stays sharp.`;
+      message += ` High-context reminder: this PO session is at ~${kTokens}K tokens (threshold ${kThresh}K). Keep this turn lean (delegate reads to research subagents on Model: "pro"), keep your check-in file <= 6 KB, and remind ${owner} in your next visible update or ask_question popup to run /compact so context stays sharp.`;
     }
     if (evalResult.signals?.quotaRecoveryProbe) {
       message += ' Quota recovery probe: verify model quota availability and resume paused subagents if recovered.';
@@ -956,6 +957,8 @@ const DEFAULT_SEND_TIMEOUT_MS = 60_000;
 const SEND_BACKOFF_BASE_MINUTES = 10;
 const SEND_BACKOFF_MAX_MINUTES = 60;
 const SAFE_MODEL_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+export const DEFAULT_RECOVERY_FALLBACK_MODEL = 'gemini-4-neon-high';
+const LEGACY_RECOVERY_DISALLOWED_RE = /^(?:inherit|pro|flash(?:[_-]lite)?|gemini[-_]?4[-_]?hydrogen(?:-[a-z0-9._-]+)?)$/i;
 
 export function buildSendMessageArgs(prefixArgs, conversationId, message, { asUser = false, model = '' } = {}) {
   const args = [...(Array.isArray(prefixArgs) ? prefixArgs : []), 'send-message'];
@@ -981,10 +984,13 @@ export function resolveRecoverySendOptions(action, poConfig = {}, config = {}) {
   if (!isRecoveryProbe) return { asUser: false, model: '' };
   const unanswered = Number(action.consecutiveUnansweredWakes) || 0;
   if (action.lastTurnStatus === 'quota' && unanswered >= 1) {
-    const fallbackModel = (typeof poConfig?.fallbackModel === 'string' && poConfig.fallbackModel.trim())
+    const rawFallback = (typeof poConfig?.fallbackModel === 'string' && poConfig.fallbackModel.trim())
       || (typeof config?.recoveryFallbackModel === 'string' && config.recoveryFallbackModel.trim())
       || '';
-    if (fallbackModel && SAFE_MODEL_ID_RE.test(fallbackModel)) {
+    if (rawFallback && SAFE_MODEL_ID_RE.test(rawFallback)) {
+      const fallbackModel = LEGACY_RECOVERY_DISALLOWED_RE.test(rawFallback)
+        ? DEFAULT_RECOVERY_FALLBACK_MODEL
+        : rawFallback;
       return { asUser: true, model: fallbackModel };
     }
   }
