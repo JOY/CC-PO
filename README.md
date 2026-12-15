@@ -114,18 +114,18 @@ What stays the same and what differs on Antigravity:
   skipped silently without cluttering the digest (local Codex CLI reviews
   receive `-c model_reasoning_effort=xhigh` once pre-PR for high-risk/`critical`
   PRs and promotions per `D-041`, while in-process subagents keep
-  `subagent_effort`). Sub-sessions inherit
-  the PO's model unless `agent_model` (or an `Antigravity:` note on it) pins
-  `flash_lite`, `flash` or `pro`, so a PO the owner runs on `Orchestrator
-  (Carbon)` or `Orchestrator (Argon)` gets Orchestrator's own routing to
-  Hydrogen in every worker while read-only `research` reviewers omit write and
-  shell tools (noting that Orchestrator may still delegate routine substeps
-  to Hydrogen unless run directly on `Gemini 4 Carbon` or `Claude Opus`).
-  When `agent_model` includes an `Antigravity:` note that matches what
-  Antigravity runs, no mismatch is reported; flagship-tier security reviews
-  run on `Claude Opus`, `Gemini 4 Carbon`, or `Orchestrator (Carbon)`
-  (`TypeName: "research"`) when Hydrogen substep routing is allowed by the
-  repository ("Models and Orchestrator" in `rules/AGENTS.md`). Under
+  `subagent_effort`). Per JOY's 2026-12-15 rule, tier-enum tools
+  (`invoke_subagent`) **always** pass `Model: "pro"` (for both `TypeName: "self"`
+  and read-only `TypeName: "research"` — never `flash`, `flash_lite`, or
+  Hydrogen), while tools/configs accepting an exact model ID (`swarm`,
+  `agentapi --model`, gatekeeper `recoveryFallbackModel`) **always** select
+  `gemini-4-neon-high` (`Gemini 4 Neon (High)`). When `agent_model` includes an
+  `Antigravity:` note that matches what Antigravity runs, no mismatch is
+  reported; flagship-tier security reviews run on `Claude Opus`, `Gemini 4 Neon
+  (High)` (`gemini-4-neon-high`), `Gemini 4 Carbon`, or `Orchestrator
+  (Neon)`/`(Carbon)` (`TypeName: "research"`, `Model: "pro"`) when Hydrogen
+  substep routing is allowed by the repository ("Models and Orchestrator" in
+  `rules/AGENTS.md` / `references/antigravity-host.md`). Under
   `po_wake: gatekeeper` (the default), each repository keeps one shared
   Antigravity scheduled automation (`<repo owner>-<repo>-po-gatekeeper`,
   `*/10` cron) running `skills/product-owner/agy-gatekeeper.mjs` (backed by

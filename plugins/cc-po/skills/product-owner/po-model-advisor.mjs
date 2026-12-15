@@ -18,13 +18,13 @@ export const ROLE_DEFAULTS = Object.freeze({
   po: Object.freeze({
     series: 'sonnet',
     effort: 'high',
-    antigravity: 'inherit (Orchestrator (Neon), Orchestrator (Carbon), Gemini 4 Neon, or Gemini 4 Carbon)',
+    antigravity: 'Gemini 4 Neon (High) (gemini-4-neon-high) for exact-ID tools; or Orchestrator (Neon/Carbon), Gemini 4 Carbon, Claude Opus in picker',
     reason: 'PO triage and coordination need strong reasoning without flagship-only cost',
   }),
   worker: Object.freeze({
     series: 'sonnet',
     effort: 'high',
-    antigravity: 'inherit (or agent_model Antigravity clause)',
+    antigravity: 'Model: "pro" (invoke_subagent) / gemini-4-neon-high (exact-ID tools like swarm)',
     reason: 'Code, docs, pricing, and config changes keep quality and delivery first',
   }),
   gatekeeper: Object.freeze({
@@ -42,19 +42,19 @@ export const ROLE_DEFAULTS = Object.freeze({
   reviewer: Object.freeze({
     series: 'sonnet',
     effort: 'high',
-    antigravity: 'TypeName: "research", Model: "inherit"',
+    antigravity: 'TypeName: "research", Model: "pro" (exact-ID tools: gemini-4-neon-high)',
     reason: 'Independent spec-vs-diff review at high effort',
   }),
   'security-reviewer': Object.freeze({
     series: 'opus',
     effort: 'high',
-    antigravity: 'Claude Opus, Gemini 4 Neon (High/XHigh), Gemini 4 Carbon, or Orchestrator (Neon/Carbon) research subagent',
+    antigravity: 'Claude Opus, Gemini 4 Neon (High) (gemini-4-neon-high) / XHigh, Gemini 4 Carbon, or Model: "pro" research subagent',
     reason: 'Auth, billing, RLS, secrets, and Production gates require flagship tier',
   }),
   explorer: Object.freeze({
     series: 'haiku',
     effort: 'low',
-    antigravity: 'flash_lite or flash',
+    antigravity: 'Model: "pro" (invoke_subagent) / gemini-4-neon-high (exact-ID tools); never flash/flash_lite',
     reason: 'Fast read-only issue, PR, and codebase scouting',
   }),
 });
@@ -86,6 +86,8 @@ const ANTIGRAVITY_MODELS = new Set([
 const CLAUDE_SERIES_SNAPSHOT_RE = /^claude-(opus|sonnet|haiku|fable)-\d+(?:[.-]\d+)+(?:-\d{8})?(?:\[[a-z0-9]+\])?$/i;
 const CLAUDE_LEGACY_SNAPSHOT_RE = /^claude-\d+(?:[.-]\d+)-(opus|sonnet|haiku)(?:-\d{8})?(?:\[[a-z0-9]+\])?$/i;
 const DATED_SNAPSHOT_RE = /-\d{8}(?:\[[a-z0-9]+\])?$|\b\d{4}-\d{2}-\d{2}$/;
+const DEFAULT_AGY_MAPPING = 'Model: "pro" (invoke_subagent) / gemini-4-neon-high (exact-ID tools)';
+const LEGACY_AGY_DISALLOWED_RE = /(?:^|\b)(?:flash|flash_lite|flash-lite|inherit|hydrogen)\b|gemini[-_\s]*4[-_\s]*hydrogen/i;
 
 function stripQuotes(raw) {
   let s = String(raw ?? '').trim();
@@ -102,8 +104,23 @@ function stripQuotes(raw) {
 }
 
 export function extractAntigravityClause(rawValue) {
-  const m = String(rawValue ?? '').match(/\(\s*Antigravity:\s*([^)]+(?:\([^)]*\)[^)]*)*)\)/i);
-  return m ? m[1].trim() : null;
+  const s = String(rawValue ?? '');
+  const startMatch = s.match(/\(\s*Antigravity:\s*/i);
+  if (!startMatch) return null;
+  const openIdx = startMatch.index;
+  const contentStart = openIdx + startMatch[0].length;
+  let depth = 1;
+  for (let i = contentStart; i < s.length; i += 1) {
+    if (s[i] === '(') depth += 1;
+    else if (s[i] === ')') {
+      depth -= 1;
+      if (depth === 0) {
+        const extracted = s.slice(contentStart, i).trim();
+        return extracted || null;
+      }
+    }
+  }
+  return null;
 }
 
 export function classifyModelSpec(rawValue) {
@@ -324,9 +341,19 @@ export function adviseModels({
       }
       if (runtime === 'antigravity' && key === 'agent_model') {
         if (info.antigravityClause) {
-          configInspection.antigravityMapping = info.antigravityClause;
-        } else if (info.kind === 'rolling-series' || info.kind === 'pinned-snapshot' || info.kind === 'family-alias') {
-          configInspection.antigravityMapping = 'inherit (or pin flash_lite/flash/pro when needed)';
+          if (LEGACY_AGY_DISALLOWED_RE.test(info.antigravityClause)) {
+            warnings.push(`${key}: Antigravity clause '${info.antigravityClause}' references legacy inherit/flash/Hydrogen; per 2026-12-15 owner rule, use ${DEFAULT_AGY_MAPPING}.`);
+            configInspection.antigravityMapping = DEFAULT_AGY_MAPPING;
+          } else {
+            configInspection.antigravityMapping = info.antigravityClause;
+          }
+        } else if (LEGACY_AGY_DISALLOWED_RE.test(info.head)) {
+          warnings.push(`${key}: '${info.head}' is disallowed on Antigravity (2026-12-15 owner rule); use ${DEFAULT_AGY_MAPPING}.`);
+          configInspection.antigravityMapping = DEFAULT_AGY_MAPPING;
+        } else if (info.kind === 'antigravity-id') {
+          configInspection.antigravityMapping = info.head;
+        } else if (info.kind === 'rolling-series' || info.kind === 'pinned-snapshot' || info.kind === 'family-alias' || info.kind === 'exact-id') {
+          configInspection.antigravityMapping = DEFAULT_AGY_MAPPING;
         }
       }
     }
@@ -339,6 +366,9 @@ export function adviseModels({
     modelInspection = classifyModelSpec(model);
     if (modelInspection.stale) {
       warnings.push(`model argument: ${modelInspection.reason}`);
+    }
+    if (runtime === 'antigravity' && LEGACY_AGY_DISALLOWED_RE.test(modelInspection.head)) {
+      warnings.push(`model argument: '${modelInspection.head}' is disallowed on Antigravity (2026-12-15 owner rule); use ${DEFAULT_AGY_MAPPING}.`);
     }
   }
 
@@ -358,12 +388,24 @@ export function adviseModels({
       }
       return null;
     };
-    swarmHints.byRole = {
-      po: findMatch([/orchestrator.*neon/i, /orchestrator/i, /neon-high/i, /carbon/i, /sonnet/i, /\bpro\b/i]) || 'inherit',
-      explorer: findMatch([/flash_lite/i, /\bflash\b/i, /haiku/i]) || 'flash_lite',
-      reviewer: findMatch([/research/i, /neon-high/i, /sonnet/i, /carbon/i, /\bpro\b/i]) || 'inherit',
-      'security-reviewer': findMatch([/opus/i, /neon-high/i, /neon-xhigh/i, /carbon/i, /orchestrator(?!.*argon)/i]) || 'inherit',
-    };
+    if (runtime === 'antigravity') {
+      const agyDefault = findMatch([/^gemini-4-neon-high$/i, /neon-high/i, /neon-xhigh/i, /carbon/i, /opus/i, /orchestrator.*neon/i, /orchestrator(?!.*argon)/i, /orchestrator/i, /sonnet/i, /\bpro\b/i]) || 'gemini-4-neon-high';
+      swarmHints.byRole = {
+        po: agyDefault,
+        worker: agyDefault,
+        explorer: agyDefault,
+        reviewer: agyDefault,
+        'security-reviewer': agyDefault,
+      };
+    } else {
+      swarmHints.byRole = {
+        po: findMatch([/sonnet/i, /opus/i, /default/i]) || 'sonnet',
+        worker: findMatch([/sonnet/i, /opus/i, /default/i]) || 'sonnet',
+        explorer: findMatch([/haiku/i, /sonnet/i, /default/i]) || 'haiku',
+        reviewer: findMatch([/sonnet/i, /opus/i, /default/i]) || 'sonnet',
+        'security-reviewer': findMatch([/opus/i, /sonnet/i, /default/i]) || 'opus',
+      };
+    }
   }
 
   return {
