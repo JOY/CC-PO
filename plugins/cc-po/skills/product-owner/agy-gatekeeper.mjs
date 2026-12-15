@@ -33,6 +33,7 @@ import {
   collectUniquePoLabels,
   computeBackoffMs,
   DEFAULT_DEBOUNCE_MS,
+  DEFAULT_HIGH_CONTEXT_TOKENS,
   DEFAULT_LOCK_TTL_MS,
   DEFAULT_STALE_RUNNING_MS,
   evaluateSignals,
@@ -224,6 +225,7 @@ export function inspectConversation(brainDir, conversationId, nowMs = Date.now()
   let sawToolInWakeTurn = false;
   let lastWakeAtMs = null;
   let lastErrorType = null;
+  let lastContextTokens = 0;
   let sentMessageInCurrentTurn = false;
   let askedUserPending = false;
   let pendingAskStepIndex = null;
@@ -250,6 +252,8 @@ export function inspectConversation(brainDir, conversationId, nowMs = Date.now()
       const hasTextContent = typeof step.content === 'string' && step.content.trim().length > 0;
       if (!isErrStatus) {
         if (createdMs !== null) lastPlannerMs = createdMs;
+        const stepContextTokens = (Number(step.input_tokens) || 0) + (Number(step.cache_read_tokens) || 0);
+        if (stepContextTokens > 0) lastContextTokens = stepContextTokens;
         consecutiveUnansweredWakes = 0;
         lastWakeAtMs = null;
         lastErrorType = null;
@@ -404,6 +408,7 @@ export function inspectConversation(brainDir, conversationId, nowMs = Date.now()
     isRunning: freshStepRunning || mtimeRunning,
     consecutiveUnansweredWakes,
     consecutiveZeroToolWakes,
+    lastContextTokens,
     lastWakeAtMs,
     lastErrorType,
     lastTurnStatus,
@@ -430,10 +435,12 @@ function buildWakeMessage({ po, config, evalResult, restartTimes, nowIso, useMul
     stalledSubs,
     triggeredIssues,
     dispatchableBacklogNumbers = [],
+    deferredBacklogNumbers = [],
     readyForProdIssueNumbers = [],
     untriagedIssueNumbers = [],
     subSessionsNormal = DEFAULT_AGY_SUB_SESSIONS_NORMAL,
     activeSubCount = 0,
+    lastContextTokens = 0,
     idleSubs,
     restartAfterActivity,
   } = evalResult;
@@ -509,7 +516,18 @@ function buildWakeMessage({ po, config, evalResult, restartTimes, nowIso, useMul
       && (!readyPrs || readyPrs.length === 0)
       && idleSubs.length === 0
     ) {
-      message += ` Line has 0 open PRs, 0 sub-sessions, and 0 dispatchable issues: first verify non-ready-for-prod backlog via gh issue list --state open --label <line> --search "-label:ready-for-prod -label:owner-action" (never declare empty from an unfiltered --limit 30 list); if verified dev work awaits Production, advance promotion or ask ${owner} via ask_question popup; otherwise if Ready and Backlog are genuinely empty and you have not recently proposed next work, read roadmap_sources + product gaps and proactively brainstorm 3-5 concrete next backlog proposals with ${owner} via popup (you MUST call ask_question with concrete ${language} options for next-stage work or pending owner-action sign-offs, never silently pause in plain text).`;
+      const deferredNote = deferredBacklogNumbers.length > 0
+        ? ` Only Icebox/P3 issues remain (${deferredBacklogNumbers.length}: ${formatIssueSample(deferredBacklogNumbers, 6)}).`
+        : '';
+      message += ` Line has 0 open PRs, 0 sub-sessions, and 0 dispatchable issues.${deferredNote} First verify non-ready-for-prod backlog via gh issue list --state open --label <line> --search "-label:ready-for-prod -label:owner-action" (never declare empty from an unfiltered --limit 30 list); if verified dev work awaits Production, advance promotion or ask ${owner} via ask_question popup; otherwise if Ready and Backlog are genuinely empty and you have not recently proposed next work, read roadmap_sources + product gaps and proactively brainstorm 3-5 concrete next backlog proposals with ${owner} via popup (or ask whether to pull Icebox/P3 items; you MUST call ask_question with concrete ${language} options for next-stage work or pending owner-action sign-offs, never silently pause in plain text).`;
+    }
+    const highContextThreshold = Number.isInteger(Number(config?.highContextTokens)) && Number(config.highContextTokens) > 0
+      ? Number(config.highContextTokens)
+      : DEFAULT_HIGH_CONTEXT_TOKENS;
+    if (lastContextTokens >= highContextThreshold) {
+      const kTokens = Math.round(lastContextTokens / 1000);
+      const kThresh = Math.round(highContextThreshold / 1000);
+      message += ` High-context reminder: this PO session is at ~${kTokens}K tokens (threshold ${kThresh}K). Keep this turn lean (delegate reads to research/flash subagents), keep your check-in file <= 6 KB, and remind ${owner} in your next visible update or ask_question popup to run /compact so context stays sharp.`;
     }
     if (evalResult.signals?.quotaRecoveryProbe) {
       message += ' Quota recovery probe: verify model quota availability and resume paused subagents if recovered.';
@@ -592,10 +610,11 @@ export function evaluateGatekeeper({
     }
 
     const consecutiveZeroToolWakes = Number(inspection.po.consecutiveZeroToolWakes) || 0;
+    const lastContextTokens = Number(inspection.po.lastContextTokens) || 0;
     const message = buildWakeMessage({
       po,
       config,
-      evalResult: { ...evalResult, consecutiveZeroToolWakes },
+      evalResult: { ...evalResult, consecutiveZeroToolWakes, lastContextTokens },
       restartTimes,
       nowIso,
       useMultiSignal,
@@ -608,6 +627,7 @@ export function evaluateGatekeeper({
       signals: evalResult.signals,
       consecutiveUnansweredWakes: evalResult.consecutiveUnansweredWakes,
       consecutiveZeroToolWakes,
+      lastContextTokens,
       shouldAlertBackoff: evalResult.shouldAlertBackoff,
       shouldAlertWaitingForUser: evalResult.shouldAlertWaitingForUser,
       lastTurnStatus: evalResult.lastTurnStatus,

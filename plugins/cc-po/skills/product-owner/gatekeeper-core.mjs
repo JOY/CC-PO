@@ -21,7 +21,8 @@ export const MAX_SUBAGENT_QUOTA_PROBES = 3;
 export const DEFAULT_DEBOUNCE_MS = 90_000;
 export const DEFAULT_STALE_RUNNING_MS = 15 * 60_000;
 export const DEFAULT_LOCK_TTL_MS = 120_000;
-export const WAKE_PROMPT_VERSION = 7;
+export const DEFAULT_HIGH_CONTEXT_TOKENS = 200_000;
+export const WAKE_PROMPT_VERSION = 8;
 
 const FAIL_CONCLUSIONS = new Set([
   'FAILURE',
@@ -37,6 +38,7 @@ const PR_ATTENTION_STATUSES = new Set(['CLEAN', 'UNSTABLE', 'CHANGES_REQUESTED',
 const BLOCKED_ISSUE_LABEL_RE = /^(?:blocked|status:blocked|on-hold|waiting|in-progress|claimed)$/i;
 const OWNER_HOLD_LABEL_RE = /^(?:owner[-_]?action|waiting[-_]?owner|needs[-_]?owner|on[-_]?hold|hold|wontfix|duplicate|invalid)$/i;
 const READY_FOR_PROD_LABEL_RE = /^ready[-_ ]?for[-_ ]?prod$/i;
+const DEFERRED_ISSUE_LABEL_RE = /^(?:icebox|status:icebox|priority:p3|p3)$/i;
 const LINE_LABEL_RE = /^line:/i;
 const PAUSED_CHECKIN_RE = /(?:^|\n)\s*(?:#{1,3}\s*)?(?:STATE|Status)\s*:\s*PAUSED\b/i;
 const HANDOFF_COMMENT_RE = /(?:^|\n)\s*handoff\s*:/i;
@@ -553,6 +555,7 @@ export function evaluateSignals({
       stalledSubs: [],
       triggeredIssues: [],
       dispatchableBacklogNumbers: [],
+      deferredBacklogNumbers: [],
       readyForProdIssueNumbers: [],
       untriagedIssueNumbers: [],
       idleSubs: [],
@@ -660,6 +663,7 @@ export function evaluateSignals({
       stalledSubs: [],
       triggeredIssues: [],
       dispatchableBacklogNumbers: [],
+      deferredBacklogNumbers: [],
       readyForProdIssueNumbers: [],
       untriagedIssueNumbers: [],
       idleSubs: [],
@@ -926,6 +930,7 @@ export function evaluateSignals({
   const currentIssueFingerprints = {};
   const triggeredIssues = [];
   const dispatchableBacklogNumbers = [];
+  const deferredBacklogNumbers = [];
   const readyForProdIssueNumbers = [];
   const untriagedIssueNumbers = [];
   const subSessionsNormal = positiveInt(config?.subSessionsNormal ?? po?.subSessionsNormal, DEFAULT_SUB_SESSIONS_NORMAL);
@@ -971,8 +976,11 @@ export function evaluateSignals({
       const isBlocked = labels.some((l) => BLOCKED_ISSUE_LABEL_RE.test(l));
       const isOwnerHeld = labels.some((l) => OWNER_HOLD_LABEL_RE.test(l));
       const isReadyForProd = labels.some((l) => READY_FOR_PROD_LABEL_RE.test(l));
+      const isDeferred = labels.some((l) => DEFERRED_ISSUE_LABEL_RE.test(l));
       if (isReadyForProd) {
         readyForProdIssueNumbers.push(issue.number);
+      } else if (isDeferred) {
+        deferredBacklogNumbers.push(issue.number);
       } else if (!isBlocked && !isOwnerHeld && !hasActiveClaimComment(issue.comments)) {
         dispatchableBacklogNumbers.push(issue.number);
       }
@@ -998,7 +1006,9 @@ export function evaluateSignals({
       const justUnblocked = Boolean(prevIssueFps && prevFp !== undefined && wasBlocked && !isBlocked);
       const isDispatchable = hasFreeSlot
         && !isBlocked
+        && !isOwnerHeld
         && !isReadyForProd
+        && !isDeferred
         && !cls.isClaimOrCheckpoint
         && !hasActiveClaimComment(issue.comments)
         && (isNewlyOnLine || justUnblocked);
@@ -1019,6 +1029,7 @@ export function evaluateSignals({
       }
     }
     dispatchableBacklogNumbers.sort((a, b) => b - a);
+    deferredBacklogNumbers.sort((a, b) => b - a);
     readyForProdIssueNumbers.sort((a, b) => b - a);
     if (triggeredIssues.length > 0) {
       reasons.push('issue-dispatchable-or-owner-reply');
@@ -1182,6 +1193,7 @@ export function evaluateSignals({
         idleMinutes: Math.floor(idleMs / 60_000),
         thresholdMinutes: thresholdMin,
         dispatchableBacklogCount: dispatchableBacklogNumbers.length,
+        deferredBacklogCount: deferredBacklogNumbers.length,
         stalledPrCount: stalledPrs.length,
         readyForProdCount: readyForProdIssueNumbers.length,
         untriagedCount: untriagedIssueNumbers.length,
@@ -1223,6 +1235,7 @@ export function evaluateSignals({
     stalledSubs,
     triggeredIssues,
     dispatchableBacklogNumbers,
+    deferredBacklogNumbers,
     readyForProdIssueNumbers,
     untriagedIssueNumbers,
     subSessionsNormal,

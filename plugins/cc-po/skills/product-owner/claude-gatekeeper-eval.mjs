@@ -275,6 +275,7 @@ function buildClaudeWakeMessage({ po, config, evalResult, restartTimes, nowIso }
     stalledSubs,
     triggeredIssues,
     dispatchableBacklogNumbers = [],
+    deferredBacklogNumbers = [],
     readyForProdIssueNumbers = [],
     untriagedIssueNumbers = [],
     subSessionsNormal = 3,
@@ -348,7 +349,10 @@ function buildClaudeWakeMessage({ po, config, evalResult, restartTimes, nowIso }
     && (!readyPrs || readyPrs.length === 0)
     && idleSubs.length === 0
   ) {
-    message += ` Line has 0 open PRs, 0 sub-sessions, and 0 dispatchable issues: first verify non-ready-for-prod backlog via gh issue list --state open --label <line> --search "-label:ready-for-prod -label:owner-action" (never declare empty from an unfiltered --limit 30 list); if verified dev work awaits Production, advance promotion or ask ${owner} via AskUserQuestion popup; otherwise if Ready and Backlog are genuinely empty and you have not recently proposed next work, read roadmap_sources + product gaps and proactively brainstorm 3-5 concrete next backlog proposals with ${owner} via popup (you MUST call AskUserQuestion with concrete ${language} options for next-stage work or pending owner-action sign-offs, never silently pause in plain text).`;
+    const deferredNote = deferredBacklogNumbers.length > 0
+      ? ` Only Icebox/P3 issues remain (${deferredBacklogNumbers.length}: ${formatIssueSample(deferredBacklogNumbers, 6)}).`
+      : '';
+    message += ` Line has 0 open PRs, 0 sub-sessions, and 0 dispatchable issues.${deferredNote} First verify non-ready-for-prod backlog via gh issue list --state open --label <line> --search "-label:ready-for-prod -label:owner-action" (never declare empty from an unfiltered --limit 30 list); if verified dev work awaits Production, advance promotion or ask ${owner} via AskUserQuestion popup; otherwise if Ready and Backlog are genuinely empty and you have not recently proposed next work, read roadmap_sources + product gaps and proactively brainstorm 3-5 concrete next backlog proposals with ${owner} via popup (or ask whether to pull Icebox/P3 items; you MUST call AskUserQuestion with concrete ${language} options for next-stage work or pending owner-action sign-offs, never silently pause in plain text).`;
   }
   if (evalResult.signals?.quotaRecoveryProbe) {
     message += ' Quota recovery probe: check availability and resume paused sub-sessions if recovered.';
