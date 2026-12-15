@@ -154,6 +154,24 @@ Which model a sub-session gets, Orchestrator included: "Models and Orchestrator"
   changes materially, and fall back immediately to `research` subagent review
   without loop-retrying on quota exhaustion (keeping `subagent_effort` unchanged
   for in-process subagents).
+- **Parallel cross-model `claude-review` CLI (never sequential).** When
+  `claude-review` (`/Users/JOY/.local/bin/claude-review`, backed by the local
+  multi-account Claude CLI profiles, strictly read-only) is installed on the
+  host, ALWAYS launch it **concurrently in parallel** on the same committed diff
+  alongside `research` subagent review and (for high-risk/`critical` or
+  Production promotion PRs) `codex review` — **never** run reviewers one after
+  another in sequence — so the PO or worker receives every model family's
+  verdict together and decides in one consolidated pass:
+  - **Normal/`standard` PRs:** launch `claude-review --base <branch>` (`sonnet`)
+    in parallel with fresh-context `research` review (`Model: "pro"`).
+  - **High-risk/`critical` PRs & Production promotions:** launch all three in
+    parallel on the same committed diff — `claude-review --critical --base <branch>`
+    (`opus`), `codex review -c model_reasoning_effort=xhigh --base <branch>`
+    (`gpt-6.3-astra`, `D-041`), and fresh-context `research` review (`Model: "pro"`).
+  - Skip `claude-review` on trivial copy/docs-only PRs and post-PR delta fix
+    rounds unless high-risk scope changes materially; on exit code `2`
+    (`QUOTA_EXHAUSTED` across all local Claude profiles), disclose once and fall
+    back immediately to `research` subagent review without loop-retrying.
 
 ## Sidecar automations and multi-profile `agy-gatekeeper.mjs`
 
