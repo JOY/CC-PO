@@ -832,9 +832,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.27.2 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.27.2');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.27.2');
+test('the version is 2.27.3 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.27.3');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.27.3');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -5973,4 +5973,23 @@ test('2026-12-15 Antigravity owner rule enforces Model: "pro" for tier enums and
   });
   assert.ok(legacyInheritClause.warnings.some((w) => /inherit on Orchestrator \(Carbon\)/.test(w)));
   assert.equal(legacyInheritClause.configInspection.antigravityMapping, 'Model: "pro" (invoke_subagent) / gemini-4-neon-high (exact-ID tools)');
+});
+
+test('2.27.3 documents parallel cross-model pre-PR claude-review alongside Codex/Gemini without exceeding doc byte caps', () => {
+  const agents = read('plugins/cc-po/rules/AGENTS.md');
+  const skill = read('plugins/cc-po/skills/product-owner/SKILL.md');
+  const agyHost = read('plugins/cc-po/skills/product-owner/references/antigravity-host.md');
+  const promo = read('plugins/cc-po/skills/product-owner/references/promotions-and-peers.md');
+  const schema = read('plugins/cc-po/skills/product-owner/config-schema.md');
+
+  assert.ok(Buffer.byteLength(agents, 'utf8') <= 3_200, `AGENTS.md is ${Buffer.byteLength(agents, 'utf8')} bytes (> 3200)`);
+  assert.ok(Buffer.byteLength(skill, 'utf8') <= 18_000, `SKILL.md is ${Buffer.byteLength(skill, 'utf8')} bytes (> 18000)`);
+
+  assert.match(agents, /Pre-PR parallel: `claude-review` \(`--critical` Opus\) \+ `codex review -c model_reasoning_effort=xhigh`/);
+  assert.match(skill, /claude-review --base <branch>.*concurrently in parallel with the fresh-context subagent pass \(never sequential\)/);
+  assert.match(agyHost, /Parallel cross-model `claude-review` CLI \(never sequential\)/);
+  assert.match(agyHost, /claude-review --critical --base <branch>/);
+  assert.match(promo, /claude-review --critical --base origin\/<production_branch>/);
+  assert.match(schema, /always launched concurrently in parallel.*never sequentially/i);
+  assert.match(read('README.md'), /### Upgrading to 2\.27\.3/);
 });

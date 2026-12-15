@@ -10,7 +10,7 @@ Applies to `cc-po` POs/sub-sessions; see [Antigravity guide](../skills/product-o
 | `SendMessage` | `send_message` (`Recipient: <id>`) for subagents (revives stopped); top-level POs: `send_message` else `agentapi send-message`. |
 | `list_sessions`, `get_session` | `manage_subagents` (`list`), `brain/<id>/.system_generated/logs/transcript.jsonl`, `*-po-checkin.md`; top POs: `agentapi get-conversation-metadata`. |
 | `archive_session` | Subagents stay (`kill` if stuck); owner archives top chats. |
-| `set_session_model`, `set_session_effort` | Keep model; skip effort. Run `codex review -c model_reasoning_effort=xhigh` (`gpt-6.3-astra`, `D-041`) once pre-PR in parallel for critical/promotions; keep `subagent_effort`. |
+| `set_session_model`, `set_session_effort` | Keep model; skip effort. Pre-PR parallel: `claude-review` (`--critical` Opus) + `codex review -c model_reasoning_effort=xhigh` (`gpt-6.3-astra`, `D-041`, critical/promo); keep `subagent_effort`. |
 | `bind_pr`, `get_status`, `set_monitor` (`pr_monitor`), `create_group`, `move_sessions` (`sidebar_groups`) | Antigravity has no PR bar/groups: ignore; `gh pr checks` per resume. |
 | Agent tool | `invoke_subagent` (`TypeName: "research"`, `Model: "pro"` — never `flash`/`flash_lite`); `run_workflow`. |
 | `AskUserQuestion` | `ask_question`. |

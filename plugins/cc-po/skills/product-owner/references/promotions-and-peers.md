@@ -202,9 +202,12 @@ above.
   1. Before opening the promotion PR, a single pre-PR local review of the
      promotion branch against `production_branch` (`promotion_reviews`, e.g.,
      `codex review -c model_reasoning_effort=xhigh --base origin/<production_branch>`
-     on `gpt-6.3-astra` per `D-041`), launched concurrently in parallel with a
-     fresh-context subagent pass on the same committed diff, with the verified
-     findings handled in one batch before opening the PR. Keep post-PR fix
+     on `gpt-6.3-astra` per `D-041` and, where `claude-review` is installed on
+     the host, `claude-review --critical --base origin/<production_branch>` on
+     Opus), launched **concurrently in parallel** with a fresh-context subagent
+     pass on the same committed diff (never sequentially) so the PO receives all
+     verdicts together and handles verified findings in one batch before opening
+     the PR. Keep post-PR fix
      rounds delta-only (fresh-context subagent + GitHub PR bots) without
      re-running full-branch `codex review` unless high-risk scope changes
      materially; on OpenAI Pro quota exhaustion, disclose once and fall back

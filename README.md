@@ -1334,6 +1334,18 @@ Antigravity.
     high-context reminder telling the PO to keep the turn lean and remind the
     owner to run `/compact`.
 
+### Upgrading to 2.27.3
+
+- **Parallel cross-model pre-PR `claude-review` CLI (never sequential):**
+  - Documented the parallel pre-PR review flow across `rules/AGENTS.md`,
+    `SKILL.md`, `references/antigravity-host.md`, `references/promotions-and-peers.md`,
+    and `config-schema.md`: where `claude-review` is installed on the host, launch
+    it **concurrently in parallel** on the same committed diff alongside fresh-context
+    subagent review (Sonnet for normal/`standard` PRs) and `codex review` (`--critical`
+    Opus + `codex review -c model_reasoning_effort=xhigh` + `research` subagent for
+    high-risk/Production promotions) so the PO receives all model-family verdicts
+    together and decides in one batch without sequential waits.
+
 ## License
 
 [MIT](LICENSE)
