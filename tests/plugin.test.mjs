@@ -18,6 +18,7 @@ import {
   computeBackoffMs,
   evaluateSignals,
   DEFAULT_HEARTBEAT_DISPATCHABLE_MINUTES,
+  DEFAULT_HIGH_CONTEXT_TOKENS,
   extractIssueLabelsFromFingerprint,
   extractTrackedPrNumbers,
   isMultiSignalMode,
@@ -831,9 +832,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.27.1 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.27.1');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.27.1');
+test('the version is 2.27.2 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.27.2');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.27.2');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -4824,9 +4825,10 @@ test('2.21.1 stale DIRTY/CI-fail PRs trigger backlog tier + wake prompt, and rea
     prevState: { poStates: { [poId]: { prFingerprints: {}, issueFingerprints: hrmPrevFps, idleBacklogWakes: 2, idleBacklogSig: '6311', wakePromptVersion: 3 } } },
     nowMs: t0 + 65 * 60_000,
   });
-  assert.ok(agyHrm.actions[0].message, 'v3->v4 WAKE_PROMPT_VERSION upgrade resets idleBacklogWakes so HRM wakes at 65m');
+  assert.ok(agyHrm.actions[0].message, 'v3->v8 WAKE_PROMPT_VERSION upgrade resets idle state so HRM wakes at 65m');
   assert.match(agyHrm.actions[0].message, /MUST call ask_question popup with concrete Vietnamese options/);
-  assert.match(agyHrm.actions[0].message, /call ask_question popup now \(never wait in plain text\)/);
+  assert.match(agyHrm.actions[0].message, /Only Icebox\/P3 issues remain \(1: #6311\)/);
+  assert.match(agyHrm.actions[0].message, /MUST call ask_question with concrete Vietnamese options.*never silently pause in plain text/);
 
   const claudeHrm = evaluateClaudeGatekeeper({
     repo: 'DOS/Ludy',
@@ -5667,7 +5669,7 @@ test('2.27.0 zero-FP PreToolUse guards, post-compaction PreInvocation refresher,
 });
 
 test('2.27.1 detects 0-tool bare-dash wake collapse and breaks loop automatically via --as-user', () => {
-  assert.equal(WAKE_PROMPT_VERSION, 7);
+  assert.ok(WAKE_PROMPT_VERSION >= 7);
   const agyGkSrc = read('plugins/cc-po/skills/product-owner/agy-gatekeeper.mjs');
   assert.match(agyGkSrc, /NEVER reply bare "—"/);
   assert.doesNotMatch(agyGkSrc, /end with "—"/);
@@ -5737,6 +5739,129 @@ test('2.27.1 detects 0-tool bare-dash wake collapse and breaks loop automaticall
     const inspHuman = inspectConversation(brainDir, cid, Date.parse('2026-12-13T23:00:00Z'), { readTurnStatus: false });
     assert.equal(inspHuman.consecutiveZeroToolWakes, 0);
     assert.match(read('README.md'), /### Upgrading to 2\.27\.1/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('2.27.2 excludes Icebox/P3 from dispatchable backlog (triggering empty-brainstorm) and adds high-context /compact reminder', () => {
+  assert.equal(WAKE_PROMPT_VERSION, 8);
+  assert.equal(DEFAULT_HIGH_CONTEXT_TOKENS, 200_000);
+
+  const nowMs = Date.parse('2026-12-15T02:00:00Z');
+  const thirtyMinAgo = nowMs - 30 * 60_000;
+  const po = { title: 'eSign Product Owner', conversationId: 'd7c5bf8c-bf24-4ebe-ad25-8fa82aa5dbdd', label: 'line:esign' };
+
+  // 1) Icebox / priority:P3 issues are routed to deferredBacklogNumbers (NOT dispatchableBacklogNumbers),
+  //    so a line with only Icebox/P3 + ready-for-prod transitions into 25m empty-brainstorm instead of 12h silence.
+  const onlyDeferred = evaluateSignals({
+    po,
+    session: { lastPlannerMs: thirtyMinAgo, lastActivityMs: thirtyMinAgo, isRunning: false },
+    subSessions: [],
+    restartTimes: {},
+    openPrs: [],
+    openIssues: [
+      { number: 8400, state: 'OPEN', labels: [{ name: 'line:esign' }, { name: 'Icebox' }, { name: 'priority:P3' }], updatedAt: '2026-12-14T06:00:00Z', comments: [] },
+      { number: 8523, state: 'OPEN', labels: [{ name: 'line:esign' }, { name: 'priority:P3' }], updatedAt: '2026-12-14T06:00:00Z', comments: [] },
+      { number: 8764, state: 'OPEN', labels: [{ name: 'line:esign' }, { name: 'ready-for-prod' }], updatedAt: '2026-12-14T17:00:00Z', comments: [] },
+    ],
+    prevPoState: {
+      lastNonIdleAtMs: thirtyMinAgo - 10 * 60_000,
+      emptyBrainstormSentAtMs: 0,
+      wakePromptVersion: 8,
+      issueFingerprints: {},
+    },
+    config: { repo: 'DOS/Ludy', owner: 'JOY', heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
+    nowMs,
+  });
+  assert.equal(onlyDeferred.shouldWake, true);
+  assert.deepEqual(onlyDeferred.dispatchableBacklogNumbers, []);
+  assert.deepEqual(onlyDeferred.deferredBacklogNumbers, [8523, 8400]);
+  assert.deepEqual(onlyDeferred.readyForProdIssueNumbers, [8764]);
+  assert.equal(onlyDeferred.signals.safetyHeartbeat?.mode, 'empty-brainstorm');
+
+  // 2) An explicit owner reply on an Icebox/P3 issue STILL wakes immediately via issue-dispatchable-or-owner-reply.
+  const ownerReplyOnIcebox = evaluateSignals({
+    po,
+    session: { lastPlannerMs: thirtyMinAgo, lastActivityMs: thirtyMinAgo, isRunning: false },
+    subSessions: [],
+    restartTimes: {},
+    openPrs: [],
+    openIssues: [
+      {
+        number: 8400,
+        state: 'OPEN',
+        labels: [{ name: 'line:esign' }, { name: 'Icebox' }, { name: 'priority:P3' }],
+        updatedAt: '2026-12-15T01:55:00Z',
+        comments: [{ author: { login: 'JOY' }, createdAt: '2026-12-15T01:55:00Z', body: 'Làm luôn cái này đi' }],
+      },
+    ],
+    prevPoState: {
+      lastNonIdleAtMs: 0,
+      emptyBrainstormSentAtMs: thirtyMinAgo,
+      wakePromptVersion: 8,
+      issueFingerprints: {},
+    },
+    config: { repo: 'DOS/Ludy', owner: 'JOY', heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
+    nowMs,
+  });
+  assert.equal(ownerReplyOnIcebox.shouldWake, true);
+  assert.ok(ownerReplyOnIcebox.reasons.includes('issue-dispatchable-or-owner-reply'));
+  assert.equal(ownerReplyOnIcebox.triggeredIssues[0]?.trigger, 'owner-reply');
+
+  // 3) inspectConversation() tracks lastContextTokens = input_tokens + cache_read_tokens,
+  //    and evaluateGatekeeper() appends the /compact reminder above 200K tokens (omitted below).
+  const dir = mkdtempSync(join(tmpdir(), 'cc-po-2272-'));
+  try {
+    const brainDir = join(dir, 'brain');
+    const cid = 'd7c5bf8c-bf24-4ebe-ad25-8fa82aa5dbdd';
+    const logsDir = join(brainDir, cid, '.system_generated', 'logs');
+    mkdirSync(logsDir, { recursive: true });
+    const tPath = join(logsDir, 'transcript.jsonl');
+
+    writeFileSync(tPath, [
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-15T01:30:00Z', input_tokens: 2337, cache_read_tokens: 496040, output_tokens: 176, content: '⏳ 0/5 · Chờ v0.3.64.' }),
+    ].join('\n') + '\n', 'utf8');
+
+    const inspHeavy = inspectConversation(brainDir, cid, nowMs, { readTurnStatus: false });
+    assert.equal(inspHeavy.lastContextTokens, 498377);
+
+    const evalHeavy = evaluateGatekeeper({
+      config: { repo: 'DOS/Ludy', owner: 'JOY', language: 'Vietnamese', pos: [po], heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
+      poInspections: new Map([['eSign Product Owner', { po: inspHeavy, subSessions: [] }]]),
+      restartTimes: {},
+      openPrs: [],
+      openIssues: [
+        { number: 8400, state: 'OPEN', labels: [{ name: 'line:esign' }, { name: 'Icebox' }, { name: 'priority:P3' }], updatedAt: '2026-12-14T06:00:00Z', comments: [] },
+      ],
+      prevState: { poStates: { [cid]: { lastNonIdleAtMs: thirtyMinAgo - 10 * 60_000, emptyBrainstormSentAtMs: 0, wakePromptVersion: 8, issueFingerprints: {} } } },
+      nowMs,
+    });
+    assert.equal(evalHeavy.actions.length, 1);
+    assert.equal(evalHeavy.actions[0].lastContextTokens, 498377);
+    assert.match(evalHeavy.actions[0].message, /Only Icebox\/P3 issues remain \(1: #8400\)/);
+    assert.match(evalHeavy.actions[0].message, /High-context reminder: this PO session is at ~498K tokens \(threshold 200K\).*\/compact/);
+
+    // Lean session (80K tokens) does NOT get the /compact reminder.
+    writeFileSync(tPath, [
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-15T01:30:00Z', input_tokens: 5000, cache_read_tokens: 75000, output_tokens: 100, content: '⏳ 0/5 · OK.' }),
+    ].join('\n') + '\n', 'utf8');
+    const inspLean = inspectConversation(brainDir, cid, nowMs, { readTurnStatus: false });
+    assert.equal(inspLean.lastContextTokens, 80000);
+    const evalLean = evaluateGatekeeper({
+      config: { repo: 'DOS/Ludy', owner: 'JOY', language: 'Vietnamese', pos: [po], heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
+      poInspections: new Map([['eSign Product Owner', { po: inspLean, subSessions: [] }]]),
+      restartTimes: {},
+      openPrs: [],
+      openIssues: [
+        { number: 8400, state: 'OPEN', labels: [{ name: 'line:esign' }, { name: 'Icebox' }, { name: 'priority:P3' }], updatedAt: '2026-12-14T06:00:00Z', comments: [] },
+      ],
+      prevState: { poStates: { [cid]: { lastNonIdleAtMs: thirtyMinAgo - 10 * 60_000, emptyBrainstormSentAtMs: 0, wakePromptVersion: 8, issueFingerprints: {} } } },
+      nowMs,
+    });
+    assert.equal(evalLean.actions.length, 1);
+    assert.doesNotMatch(evalLean.actions[0].message, /High-context reminder/);
+    assert.match(read('README.md'), /### Upgrading to 2\.27\.2/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

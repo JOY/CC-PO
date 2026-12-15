@@ -1313,6 +1313,27 @@ Antigravity.
   - Bumped `WAKE_PROMPT_VERSION` from `6` to `7` so POs throttled under older
     wake prompts wake cleanly on the new directive.
 
+### Upgrading to 2.27.2
+
+- **Exclude `Icebox` / `priority:P3` from `dispatchableBacklog` (`gatekeeper-core.mjs`):**
+  - Open issues labeled `Icebox`, `status:icebox`, `priority:P3`, or `p3` are now
+    tracked separately in `deferredBacklogNumbers` instead of counting as
+    dispatchable Ready/Backlog work (owner replies, handoffs, and peer-PO
+    comments on those issues still wake immediately).
+  - Lines with only `Icebox`/`P3` issues left now transition cleanly into the
+    one-shot 25-minute `empty-brainstorm` wake (listing those Icebox/P3 numbers
+    in the prompt) so the PO calls `ask_question` / `AskUserQuestion` with next
+    roadmap proposals instead of spinning 3 backlog wakes and falling into
+    12-hour idle silence.
+  - Bumped `WAKE_PROMPT_VERSION` from `7` to `8`.
+- **Antigravity high-context `/compact` reminder (`agy-gatekeeper.mjs`):**
+  - `inspectConversation()` now reads `input_tokens + cache_read_tokens` from
+    each `PLANNER_RESPONSE` step (`lastContextTokens`) at zero extra I/O cost.
+  - When an Antigravity PO session exceeds `highContextTokens` (default
+    `DEFAULT_HIGH_CONTEXT_TOKENS = 200_000`), wake prompts append a concise
+    high-context reminder telling the PO to keep the turn lean and remind the
+    owner to run `/compact`.
+
 ## License
 
 [MIT](LICENSE)
