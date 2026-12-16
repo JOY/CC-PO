@@ -31,6 +31,8 @@ import {
   buildSendMessageArgs,
   createConversationServiceClient,
   DEFAULT_AGY_SUB_SESSIONS_NORMAL,
+  DEFAULT_GH_ISSUE_CACHE_TTL_MS,
+  DEFAULT_GH_PR_CACHE_TTL_MS,
   defaultQueryOpenIssues,
   defaultQueryOpenPrs,
   evaluateGatekeeper,
@@ -39,6 +41,7 @@ import {
   inspectConversation,
   isGatekeeperWakeText,
   pickAppStartTime,
+  readSharedGhCache,
   readTurnStatus,
   resolveAgentApiCommand,
   resolveBrainDir,
@@ -46,6 +49,7 @@ import {
   resolvePoConversationId,
   resolveRecoverySendOptions,
   runGatekeeper,
+  writeSharedGhCache,
   RUNNING_MTIME_WINDOW_MS,
   sendMacNotification,
 } from '../plugins/cc-po/skills/product-owner/agy-gatekeeper.mjs';
@@ -832,9 +836,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.27.3 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.27.3');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.27.3');
+test('the version is 2.27.4 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.27.4');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.27.4');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -3370,9 +3374,9 @@ test('2.18.0 live bugfix #1: defaultQueryOpenPrs, queryClaudeOpenPrs, and open-i
     assert.equal(calls502[0].args[calls502[0].args.indexOf('--limit') + 1], '50', `${label}: tier 1 limit`);
     assert.match(calls502[0].args[calls502[0].args.indexOf('--json') + 1], /statusCheckRollup,comments/);
     assert.equal(calls502[1].args[calls502[1].args.indexOf('--limit') + 1], '100', `${label}: tier 2 limit`);
-    assert.equal(
+    assert.match(
       calls502[1].args[calls502[1].args.indexOf('--json') + 1],
-      'number,labels,mergeStateStatus,reviewDecision,headRefOid,updatedAt',
+      /^(?:isDraft,)?number,labels,mergeStateStatus,reviewDecision,headRefOid,updatedAt$/,
       `${label}: tier 2 midFields`,
     );
     assert.equal(prsFromMid.length, 1);
@@ -5985,11 +5989,63 @@ test('2.27.3 documents parallel cross-model pre-PR claude-review alongside Codex
   assert.ok(Buffer.byteLength(agents, 'utf8') <= 3_200, `AGENTS.md is ${Buffer.byteLength(agents, 'utf8')} bytes (> 3200)`);
   assert.ok(Buffer.byteLength(skill, 'utf8') <= 18_000, `SKILL.md is ${Buffer.byteLength(skill, 'utf8')} bytes (> 18000)`);
 
-  assert.match(agents, /Pre-PR parallel: `claude-review` \(`--critical` Opus\) \+ `codex review -c model_reasoning_effort=xhigh`/);
+  assert.match(agents, /Pre-PR parallel: `claude-review` \(`--critical` Opus\) \+ `codex review -c model_reasoning_effort=high`/);
   assert.match(skill, /claude-review --base <branch>.*concurrently in parallel with the fresh-context subagent pass \(never sequential\)/);
   assert.match(agyHost, /Parallel cross-model `claude-review` CLI \(never sequential\)/);
   assert.match(agyHost, /claude-review --critical --base <branch>/);
   assert.match(promo, /claude-review --critical --base origin\/<production_branch>/);
   assert.match(schema, /always launched concurrently in parallel.*never sequentially/i);
   assert.match(read('README.md'), /### Upgrading to 2\.27\.3/);
+});
+
+test('2.27.4 eliminates Search API in defaultQueryOpenPrs, adds shared gh cache + HTTP 403 fail-fast, and tiers Codex high vs xhigh', () => {
+  // 1) defaultQueryOpenPrs omits --search draft:false and filters isDraft locally
+  const calls = [];
+  const prs = defaultQueryOpenPrs('DOS/Ludy', (cmd, args) => {
+    calls.push(args);
+    return {
+      status: 0,
+      stdout: JSON.stringify([
+        { number: 101, isDraft: false, labels: [], mergeStateStatus: 'CLEAN' },
+        { number: 102, isDraft: true, labels: [], mergeStateStatus: 'CLEAN' },
+      ]),
+      stderr: '',
+    };
+  });
+  assert.equal(calls.length, 1);
+  assert.ok(!calls[0].includes('--search'), 'defaultQueryOpenPrs must not hit GitHub Search API');
+  assert.deepEqual(prs.map((p) => p.number), [101], 'draft PRs are filtered locally');
+
+  // 2) HTTP 403 rate limit fails fast without burning fallback calls
+  const rlCalls = [];
+  assert.throws(() => defaultQueryOpenPrs('DOS/Ludy', (cmd, args) => {
+    rlCalls.push(args);
+    return { status: 1, stdout: '', stderr: 'gh: API rate limit exceeded (HTTP 403)' };
+  }), /rate limit exceeded/i);
+  assert.equal(rlCalls.length, 1, 'HTTP 403 rate limit must not retry midFields/baseFields');
+
+  // 3) Shared cross-profile gh cache returns hit inside TTL and expires after TTL
+  const dir = mkdtempSync(join(tmpdir(), 'cc-po-gh-cache-'));
+  try {
+    const t0 = 1_797_400_000_000;
+    writeSharedGhCache(dir, 'gk-prs-DOS/Ludy', [{ number: 101 }], t0);
+    assert.deepEqual(readSharedGhCache(dir, 'gk-prs-DOS/Ludy', DEFAULT_GH_PR_CACHE_TTL_MS, t0 + 30_000), [{ number: 101 }]);
+    assert.equal(readSharedGhCache(dir, 'gk-prs-DOS/Ludy', DEFAULT_GH_PR_CACHE_TTL_MS, t0 + DEFAULT_GH_PR_CACHE_TTL_MS + 1), null);
+    assert.equal(DEFAULT_GH_ISSUE_CACHE_TTL_MS, 180_000);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 4) Docs enforce --interval 60 and tiered Codex high (normal critical) vs xhigh (promotions/ultra-sensitive)
+  const agents = read('plugins/cc-po/rules/AGENTS.md');
+  const skill = read('plugins/cc-po/skills/product-owner/SKILL.md');
+  const agyHost = read('plugins/cc-po/skills/product-owner/references/antigravity-host.md');
+  assert.ok(Buffer.byteLength(agents, 'utf8') <= 3_200, `AGENTS.md is ${Buffer.byteLength(agents, 'utf8')} bytes (> 3200)`);
+  assert.ok(Buffer.byteLength(skill, 'utf8') <= 18_000, `SKILL.md is ${Buffer.byteLength(skill, 'utf8')} bytes (> 18000)`);
+  assert.match(agents, /--interval 60/);
+  assert.match(agents, /model_reasoning_effort=high.*`xhigh` promo\/ultra-sensitive only/);
+  assert.match(agyHost, /codex review -c model_reasoning_effort=high --base <branch>/);
+  assert.match(agyHost, /codex review -c model_reasoning_effort=xhigh --base origin\/<production_branch>/);
+  assert.match(agyHost, /--interval 60/);
+  assert.match(read('README.md'), /### Upgrading to 2\.27\.4/);
 });

@@ -144,12 +144,13 @@ Which model a sub-session gets, Orchestrator included: "Models and Orchestrator"
   without asking again and records the switch in its check-in.
 - **Effort skip.** Antigravity has no session effort API. Skip session effort
   reconciliation and effort exceptions silently (they need no owner action).
-  Keep `-c model_reasoning_effort=xhigh` (`gpt-6.3-astra`, `D-041`) on `codex review`
-  when `local_reviews` uses Codex CLI as a single pre-PR pass (launched
-  concurrently in parallel with fresh-context `research` review on the same
-  committed diff) ONLY for high-risk/`critical` PRs, Production promotions, and
-  production/security/billing/release specs/plans/ADRs/runbooks; skip
-  `codex review` on normal/`standard`/docs PRs, keep post-PR fix rounds
+  Under `D-041` (updated 2026-12-16 for `gpt-6.3-astra` quota & latency), run
+  `codex review` as a single pre-PR pass (launched concurrently in parallel with
+  `claude-review` and fresh-context `research` review on the same committed
+  diff) ONLY on high-risk/`critical` PRs (`-c model_reasoning_effort=high`,
+  ~3 min) and Production promotions or ultra-sensitive core auth/RLS/billing/
+  money-movement/production release changes (`-c model_reasoning_effort=xhigh`);
+  skip `codex review` on normal/`standard`/docs PRs, keep post-PR fix rounds
   delta-only without full-branch `codex review` re-runs unless high-risk scope
   changes materially, and fall back immediately to `research` subagent review
   without loop-retrying on quota exhaustion (keeping `subagent_effort` unchanged
@@ -162,16 +163,29 @@ Which model a sub-session gets, Orchestrator included: "Models and Orchestrator"
   Production promotion PRs) `codex review` — **never** run reviewers one after
   another in sequence — so the PO or worker receives every model family's
   verdict together and decides in one consolidated pass:
-  - **Normal/`standard` PRs:** launch `claude-review --base <branch>` (`sonnet`)
-    in parallel with fresh-context `research` review (`Model: "pro"`).
-  - **High-risk/`critical` PRs & Production promotions:** launch all three in
-    parallel on the same committed diff — `claude-review --critical --base <branch>`
-    (`opus`), `codex review -c model_reasoning_effort=xhigh --base <branch>`
-    (`gpt-6.3-astra`, `D-041`), and fresh-context `research` review (`Model: "pro"`).
+  - **Normal/`standard` PRs:** launch `claude-review --base <branch>` (`sonnet`,
+    ~24s) in parallel with fresh-context `research` review (`Model: "pro"`). Skip
+    `codex review`.
+  - **Normal high-risk/`critical` PRs:** launch all three in parallel on the same
+    committed diff — `claude-review --critical --base <branch>` (`opus`, ~46s),
+    `codex review -c model_reasoning_effort=high --base <branch>` (`gpt-6.3-astra`),
+    and fresh-context `research` review (`Model: "pro"`).
+  - **Production promotions & ultra-sensitive changes** (Production `dev -> main`
+    promotions, core auth/RLS, billing/money/ledger migrations, security/release
+    runbooks): launch `claude-review --critical --base origin/<production_branch>`
+    (`opus`), `codex review -c model_reasoning_effort=xhigh --base origin/<production_branch>`
+    (`gpt-6.3-astra`, `D-041`), and fresh-context `research` review (`Model: "pro"`)
+    in parallel.
   - Skip `claude-review` on trivial copy/docs-only PRs and post-PR delta fix
     rounds unless high-risk scope changes materially; on exit code `2`
     (`QUOTA_EXHAUSTED` across all local Claude profiles), disclose once and fall
     back immediately to `research` subagent review without loop-retrying.
+- **GitHub API rate-limit hygiene (`5,000 req/h`).** Always pass `--interval 60`
+  to `gh pr checks <n> --watch --interval 60` and `gh run watch --interval 60`
+  (never poll at the 10s default across concurrent subagents), and keep
+  cross-profile `gh-cache/` enabled in `agy-gatekeeper.mjs` (90s PR / 180s issue
+  TTL, zero Search API calls on PR queries) so multi-profile gatekeepers never
+  exhaust the shared GitHub token.
 
 ## Sidecar automations and multi-profile `agy-gatekeeper.mjs`
 
