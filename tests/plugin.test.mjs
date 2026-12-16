@@ -836,9 +836,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.27.5 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.27.5');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.27.5');
+test('the version is 2.28.0 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.28.0');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.28.0');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -6084,4 +6084,18 @@ test('2.27.5 routes PR-only prLabels (e.g. shared-core) to Platform PO without p
   assert.deepEqual(res.readyPrs.map((p) => p.number), [9411]);
   assert.deepEqual(res.signals.dispatchableBacklogNumbers || [], [], 'shared-core prLabels must not hijack other lines issues');
   assert.match(read('README.md'), /### Upgrading to 2\.27\.5/);
+});
+
+test('2.28.0 codifies Pre-PR Quality Gate (no push-and-pray) and Post-CI P2/P3 Nit Freeze within size caps', () => {
+  const skill = read('plugins/cc-po/skills/product-owner/SKILL.md');
+  const agents = read('plugins/cc-po/rules/AGENTS.md');
+  const agyHost = read('plugins/cc-po/skills/product-owner/references/antigravity-host.md');
+  assert.ok(Buffer.byteLength(agents, 'utf8') <= 3200, `AGENTS.md exceeds 3200B: ${Buffer.byteLength(agents, 'utf8')}`);
+  assert.ok(Buffer.byteLength(skill, 'utf8') <= 18000, `SKILL.md exceeds 18000B: ${Buffer.byteLength(skill, 'utf8')}`);
+  assert.match(skill, /Pre-PR Quality Gate/);
+  assert.match(skill, /Post-CI P2\/P3 nit freeze/i);
+  assert.match(agents, /Post-CI nit freeze/i);
+  assert.match(agyHost, /gh-pre-pr-gate\.mjs/);
+  assert.match(agyHost, /Post-CI P2\/P3 Nit Freeze/);
+  assert.match(read('README.md'), /### Upgrading to 2\.28\.0/);
 });
