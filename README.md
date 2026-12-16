@@ -1362,6 +1362,15 @@ Antigravity.
     and fresh-context `research` review; `xhigh` is reserved for Production promotions
     (`dev -> main`) and ultra-sensitive core auth/RLS/billing/migration/release changes.
 
+### Upgrading to 2.27.5
+
+- **Cross-profile `shared-core` PR routing in `gatekeeper-core.mjs` (`po.prLabels` / `po.sharedCoreLabel`):**
+  - `evaluateSignals()` now matches optional PR-only labels (`prLabels`, `prLabel`,
+    or `sharedCoreLabel`, e.g. `"prLabels": ["shared-core"]` on Platform PO) when
+    detecting `pr-state-changed` without polluting issue backlog queries or adding
+    extra GitHub API calls, so cross-profile `shared-core` review requests wake
+    Platform PO automatically within 10 minutes.
+
 ## License
 
 [MIT](LICENSE)

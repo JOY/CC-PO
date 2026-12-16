@@ -836,9 +836,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.27.4 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.27.4');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.27.4');
+test('the version is 2.27.5 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.27.5');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.27.5');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -6050,4 +6050,38 @@ test('2.27.4 eliminates Search API in defaultQueryOpenPrs, adds shared gh cache 
   assert.match(agyHost, /codex review -c model_reasoning_effort=xhigh --base origin\/<production_branch>/);
   assert.match(agyHost, /--interval 60/);
   assert.match(read('README.md'), /### Upgrading to 2\.27\.4/);
+});
+
+test('2.27.5 routes PR-only prLabels (e.g. shared-core) to Platform PO without polluting issue backlog', () => {
+  const t0 = Date.parse('2026-12-16T15:00:00Z');
+  const sharedCorePr = {
+    number: 9411,
+    labels: [{ name: 'shared-core' }],
+    mergeStateStatus: 'CLEAN',
+    reviewDecision: 'APPROVED',
+    headRefOid: '2a580fc47cf8c75cd2d0b89389ed675572dc9425',
+    updatedAt: '2026-12-16T14:50:06Z',
+    statusCheckRollup: [{ conclusion: 'SUCCESS', status: 'COMPLETED' }],
+    comments: [{ createdAt: '2026-12-16T14:48:00Z', body: 'Request: Shared-core review (Platform PO)', author: { login: 'JOY' } }],
+  };
+  const sharedCoreIssue = {
+    number: 9313,
+    state: 'OPEN',
+    labels: [{ name: 'shared-core' }, { name: 'line:crm-marketing' }],
+    updatedAt: '2026-12-16T14:50:00Z',
+    comments: [],
+  };
+  const res = evaluateSignals({
+    po: { title: 'Platform Product Owner', label: 'line:platform', prLabels: ['shared-core'] },
+    session: { exists: true, isRunning: false, lastPlannerMs: t0 - 15 * 60_000, subSessions: [] },
+    openPrs: [sharedCorePr],
+    openIssues: [sharedCoreIssue],
+    prevPoState: { prFingerprints: {} },
+    nowMs: t0,
+    config: { repo: 'DOS/Ludy', heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
+  });
+  assert.ok(res.reasons.includes('pr-state-changed'), 'Platform PO wakes for unseen shared-core PR');
+  assert.deepEqual(res.readyPrs.map((p) => p.number), [9411]);
+  assert.deepEqual(res.signals.dispatchableBacklogNumbers || [], [], 'shared-core prLabels must not hijack other lines issues');
+  assert.match(read('README.md'), /### Upgrading to 2\.27\.5/);
 });
