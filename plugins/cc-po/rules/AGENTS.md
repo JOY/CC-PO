@@ -10,13 +10,13 @@ Applies to `cc-po` POs/sub-sessions; see [Antigravity guide](../skills/product-o
 | `SendMessage` | `send_message` (`Recipient: <id>`) for subagents (revives stopped); top-level POs: `send_message` else `agentapi send-message`. |
 | `list_sessions`, `get_session` | `manage_subagents` (`list`), `brain/<id>/.system_generated/logs/transcript.jsonl`, `*-po-checkin.md`; top POs: `agentapi get-conversation-metadata`. |
 | `archive_session` | Subagents stay (`kill` if stuck); owner archives top chats. |
-| `set_session_model`, `set_session_effort` | Keep model; skip effort. Pre-PR parallel: `claude-review` (`--critical` Opus) + `codex review -c model_reasoning_effort=xhigh` (`gpt-6.3-astra`, `D-041`, critical/promo); keep `subagent_effort`. |
+| `set_session_model`, `set_session_effort` | Keep model; skip effort. Pre-PR parallel: `claude-review` (`--critical` Opus) + `codex review -c model_reasoning_effort=high` (critical; `xhigh` promo/ultra-sensitive only, `gpt-6.3-astra`). |
 | `bind_pr`, `get_status`, `set_monitor` (`pr_monitor`), `create_group`, `move_sessions` (`sidebar_groups`) | Antigravity has no PR bar/groups: ignore; `gh pr checks` per resume. |
 | Agent tool | `invoke_subagent` (`TypeName: "research"`, `Model: "pro"` — never `flash`/`flash_lite`); `run_workflow`. |
 | `AskUserQuestion` | `ask_question`. |
 | `CronCreate`, `/loop` | `schedule` (`po_wake: watchdog` only); kill under `gatekeeper` (`manage_task`). |
 | `create_scheduled_task`, `list_scheduled_tasks` | `po_wake: gatekeeper`: 1 sidecar (`<owner>-<repo>-po-gatekeeper`, `*/10`) runs `agy-gatekeeper.mjs` (0-token, Profile Affinity, lock). Active iff `enabled===true` + `Scheduler started`; `[Dashboard](sidecar://dashboard)`. |
-| CI `--watch` | Background `run_command` (`WaitMsBeforeAsync: 500`). |
+| CI `--watch` | Background `run_command` (`WaitMsBeforeAsync: 500`, `--interval 60`). |
 
 ## Models, context, hooks, and restarts
 

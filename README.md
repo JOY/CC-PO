@@ -1346,6 +1346,22 @@ Antigravity.
     high-risk/Production promotions) so the PO receives all model-family verdicts
     together and decides in one batch without sequential waits.
 
+### Upgrading to 2.27.4
+
+- **GitHub API 403 rate-limit protection in `agy-gatekeeper.mjs`:**
+  - `defaultQueryOpenPrs()` drops `--search draft:false` (zero GitHub Search API
+    calls) and filters `!pr.isDraft` locally from standard `gh pr list --json isDraft,...`.
+  - Added cross-profile shared file cache (`~/.claude/po-state/gh-cache/`, 90s PR /
+    180s issue TTL) plus rate-limit fail-fast (no redundant fallback queries on HTTP
+    403) so multi-profile gatekeepers never exhaust the 5,000 req/h GitHub token.
+  - Standardized `gh pr checks --watch --interval 60` (`>= 60s` watch interval) in
+    `rules/AGENTS.md` and `references/antigravity-host.md`.
+- **Tiered `codex review` reasoning effort alongside `claude-review` (`D-041`):**
+  - Normal high-risk/`critical` PRs now run `codex review -c model_reasoning_effort=high`
+    (`gpt-6.3-astra`, ~3 min) in parallel with `claude-review --critical` (Opus, ~46s)
+    and fresh-context `research` review; `xhigh` is reserved for Production promotions
+    (`dev -> main`) and ultra-sensitive core auth/RLS/billing/migration/release changes.
+
 ## License
 
 [MIT](LICENSE)
