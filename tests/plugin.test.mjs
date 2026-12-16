@@ -6024,13 +6024,15 @@ test('2.27.4 eliminates Search API in defaultQueryOpenPrs, adds shared gh cache 
   }), /rate limit exceeded/i);
   assert.equal(rlCalls.length, 1, 'HTTP 403 rate limit must not retry midFields/baseFields');
 
-  // 3) Shared cross-profile gh cache returns hit inside TTL and expires after TTL
+  // 3) Shared cross-profile gh cache returns hit inside TTL (including 403 negative cache) and expires after TTL
   const dir = mkdtempSync(join(tmpdir(), 'cc-po-gh-cache-'));
   try {
     const t0 = 1_797_400_000_000;
     writeSharedGhCache(dir, 'gk-prs-DOS/Ludy', [{ number: 101 }], t0);
-    assert.deepEqual(readSharedGhCache(dir, 'gk-prs-DOS/Ludy', DEFAULT_GH_PR_CACHE_TTL_MS, t0 + 30_000), [{ number: 101 }]);
+    assert.deepEqual(readSharedGhCache(dir, 'gk-prs-DOS/Ludy', DEFAULT_GH_PR_CACHE_TTL_MS, t0 + 30_000), { hit: true, rateLimited: false, items: [{ number: 101 }] });
     assert.equal(readSharedGhCache(dir, 'gk-prs-DOS/Ludy', DEFAULT_GH_PR_CACHE_TTL_MS, t0 + DEFAULT_GH_PR_CACHE_TTL_MS + 1), null);
+    writeSharedGhCache(dir, 'gk-prs-DOS/Rate', null, t0, { rateLimited: true });
+    assert.deepEqual(readSharedGhCache(dir, 'gk-prs-DOS/Rate', DEFAULT_GH_PR_CACHE_TTL_MS, t0 + 15_000), { hit: true, rateLimited: true, items: null });
     assert.equal(DEFAULT_GH_ISSUE_CACHE_TTL_MS, 180_000);
   } finally {
     rmSync(dir, { recursive: true, force: true });

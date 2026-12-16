@@ -838,21 +838,23 @@ export function readSharedGhCache(cacheDir, key, ttlMs, nowMs = Date.now()) {
     && typeof cached.fetchedAtMs === 'number'
     && (nowMs - cached.fetchedAtMs) >= 0
     && (nowMs - cached.fetchedAtMs) < ttlMs
-    && Array.isArray(cached.items)
   ) {
-    return cached.items;
+    if (cached.rateLimited) return { hit: true, rateLimited: true, items: null };
+    if (Array.isArray(cached.items)) return { hit: true, rateLimited: false, items: cached.items };
   }
   return null;
 }
 
-export function writeSharedGhCache(cacheDir, key, items, nowMs = Date.now()) {
-  if (!cacheDir || !key || !Array.isArray(items)) return;
+export function writeSharedGhCache(cacheDir, key, items, nowMs = Date.now(), { rateLimited = false } = {}) {
+  if (!cacheDir || !key) return;
+  if (!rateLimited && !Array.isArray(items)) return;
   try {
     const safeKey = String(key).replace(/[^a-zA-Z0-9._-]+/g, '_');
     writeJsonStateAtomic(join(cacheDir, `${safeKey}.json`), {
       key,
       fetchedAtMs: nowMs,
-      items,
+      rateLimited: Boolean(rateLimited),
+      items: rateLimited ? null : items,
     });
   } catch {
     // Best-effort cache write; never fail gatekeeper on cache I/O.
@@ -1492,30 +1494,37 @@ export function runGatekeeper(configPath, deps = {}) {
     let openPrs = null;
     try {
       const prCacheKey = `gk-prs-${config.repo}`;
-      openPrs = (!deps.queryOpenPrs && ghCacheDir)
+      const cachedPrs = (!deps.queryOpenPrs && ghCacheDir)
         ? readSharedGhCache(ghCacheDir, prCacheKey, ghPrCacheTtlMs, nowMs)
         : null;
-      if (!openPrs) {
+      if (cachedPrs?.hit) {
+        openPrs = cachedPrs.items;
+      } else {
         openPrs = (deps.queryOpenPrs ?? defaultQueryOpenPrs)(config.repo);
         if (!deps.queryOpenPrs && ghCacheDir && Array.isArray(openPrs)) {
           writeSharedGhCache(ghCacheDir, prCacheKey, openPrs, nowMs);
         }
       }
     } catch (err) {
+      if (!deps.queryOpenPrs && ghCacheDir && GH_RATE_LIMIT_RE.test(err.message || '')) {
+        writeSharedGhCache(ghCacheDir, `gk-prs-${config.repo}`, null, nowMs, { rateLimited: true });
+      }
       process.stderr.write(`gatekeeper gh pr list error: ${err.message}\n`);
     }
 
     let openIssues = null;
     const shouldQueryIssues = Boolean(deps.queryOpenIssues) || (!deps.queryOpenPrs && isMultiSignalMode(config, { legacyMode: deps.legacyMode }));
     if (shouldQueryIssues) {
+      const allPoLabels = collectUniquePoLabels(config.pos);
+      const labelSuffix = allPoLabels.length > 0 ? allPoLabels.slice().sort().join(',') : 'all';
+      const issueCacheKey = `gk-issues-${config.repo}-${labelSuffix}`;
       try {
-        const allPoLabels = collectUniquePoLabels(config.pos);
-        const labelSuffix = allPoLabels.length > 0 ? allPoLabels.slice().sort().join(',') : 'all';
-        const issueCacheKey = `gk-issues-${config.repo}-${labelSuffix}`;
-        openIssues = (!deps.queryOpenIssues && ghCacheDir)
+        const cachedIssues = (!deps.queryOpenIssues && ghCacheDir)
           ? readSharedGhCache(ghCacheDir, issueCacheKey, ghIssueCacheTtlMs, nowMs)
           : null;
-        if (!openIssues) {
+        if (cachedIssues?.hit) {
+          openIssues = cachedIssues.items;
+        } else {
           openIssues = deps.queryOpenIssues
             ? deps.queryOpenIssues(config.repo, allPoLabels)
             : defaultQueryOpenIssues(config.repo, spawnSync, allPoLabels);
@@ -1524,6 +1533,9 @@ export function runGatekeeper(configPath, deps = {}) {
           }
         }
       } catch (err) {
+        if (!deps.queryOpenIssues && ghCacheDir && GH_RATE_LIMIT_RE.test(err.message || '')) {
+          writeSharedGhCache(ghCacheDir, issueCacheKey, null, nowMs, { rateLimited: true });
+        }
         process.stderr.write(`gatekeeper gh issue list error: ${err.message}\n`);
       }
     }
