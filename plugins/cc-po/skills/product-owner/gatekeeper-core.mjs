@@ -96,6 +96,21 @@ export function normalizePoLabels(po) {
   return [];
 }
 
+export function normalizePoPrLabels(po) {
+  const out = [];
+  if (Array.isArray(po?.prLabels)) {
+    for (const l of po.prLabels) {
+      if (typeof l === 'string' && l.trim() && l.trim() !== 'none') out.push(l.trim());
+    }
+  }
+  for (const single of [po?.prLabel, po?.sharedCoreLabel]) {
+    if (typeof single === 'string' && single.trim() && single.trim() !== 'none') {
+      out.push(single.trim());
+    }
+  }
+  return [...new Set(out)];
+}
+
 export function isPausedCheckIn(text) {
   return typeof text === 'string' && PAUSED_CHECKIN_RE.test(text);
 }
@@ -736,6 +751,7 @@ export function evaluateSignals({
   }
 
   const poLabels = normalizePoLabels(po);
+  const effectivePrLabels = [...new Set([...poLabels, ...normalizePoPrLabels(po)])];
   const trackedPrSet = new Set(
     [
       ...(Array.isArray(po?.trackedPrNumbers) ? po.trackedPrNumbers : []),
@@ -754,7 +770,7 @@ export function evaluateSignals({
   if (validOpenPrs !== null) {
     ownPrs = validOpenPrs.filter((pr) => {
       const names = normalizeLabelNames(pr.labels);
-      if (poLabels.some((lbl) => names.includes(lbl))) return true;
+      if (effectivePrLabels.some((lbl) => names.includes(lbl))) return true;
       // Fallback: an open PR with no line:* label (e.g. only `shared-core`) that is explicitly
       // tracked in this PO's active check-in file still belongs to this PO for wake evaluation.
       const hasAnyLineLabel = names.some((l) => LINE_LABEL_RE.test(l));
