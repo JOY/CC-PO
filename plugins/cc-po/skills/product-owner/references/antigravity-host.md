@@ -180,6 +180,23 @@ Which model a sub-session gets, Orchestrator included: "Models and Orchestrator"
     rounds unless high-risk scope changes materially; on exit code `2`
     (`QUOTA_EXHAUSTED` across all local Claude profiles), disclose once and fall
     back immediately to `research` subagent review without loop-retrying.
+- **Pre-PR Quality Gate & Post-CI P2/P3 Nit Freeze (v2.28.0, anti-rework guard):**
+  - **No push-and-pray:** Before `gh pr create` or `gh pr ready`, sub-sessions MUST
+    run scoped local checks cleanly (typecheck, lint/format, unit tests) AND
+    complete local `claude-review` on the committed diff. Every passing
+    `claude-review` records a git-tree stamp (`HEAD^{tree}`) in
+    `~/.claude/po-state/claude-review-stamps.json`; the host `~/.local/bin/gh`
+    wrapper (`gh-pre-pr-gate.mjs`) blocks unstamped code PRs in CC-PO repos
+    (auto-exempting pure docs-only `*.md` PRs, `--draft` creation, non-CC-PO
+    repos, all-5-profiles-in-cooldown fail-open, or explicit
+    `CC_PO_SKIP_REVIEW_GATE=1`).
+  - **Post-CI P2/P3 Nit Freeze:** Once CI checks are green and zero unresolved
+    `P0`/`P1` findings remain, do **NOT** push follow-up commits on an open PR
+    to polish `P2`/`P3` nit, formatting, or doc suggestions (which voids CI and
+    re-triggers a 20–30 minute CI cycle). Instead, reply acknowledging the bot
+    comment, log a follow-up item on the line's weekly cleanup issue if
+    worthwhile, and merge immediately. Post-green pushes are allowed ONLY for
+    verified `P0`/`P1` correctness/security bugs, red CI, or merge conflicts.
 - **GitHub API rate-limit hygiene (`5,000 req/h`).** Always pass `--interval 60`
   to `gh pr checks <n> --watch --interval 60` and `gh run watch --interval 60`
   (never poll at the 10s default across concurrent subagents), and keep

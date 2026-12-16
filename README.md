@@ -1371,6 +1371,19 @@ Antigravity.
     extra GitHub API calls, so cross-profile `shared-core` review requests wake
     Platform PO automatically within 10 minutes.
 
+### Upgrading to 2.28.0
+
+- **Anti-rework Pre-PR Quality Gate & Post-CI P2/P3 Nit Freeze (Khâu #1):**
+  - Codified **No push-and-pray** in `SKILL.md`, `rules/AGENTS.md`, and
+    `references/antigravity-host.md`: sub-sessions must pass scoped local checks
+    (typecheck, lint/format, unit tests) and local `claude-review` (recording a
+    `HEAD^{tree}` stamp enforced by `~/.local/bin/gh` `gh-pre-pr-gate.mjs` on
+    `gh pr create`/`gh pr ready`, with auto-exemptions for docs-only PRs,
+    `--draft`, non-CC-PO repos, and all-profile cooldown fail-open).
+  - Added **Post-CI P2/P3 Nit Freeze**: once CI is green with zero unresolved
+    `P0`/`P1` findings, do not push commits to an open PR for `P2`/`P3` nit
+    suggestions—reply, log a follow-up item if worthwhile, and merge immediately.
+
 ## License
 
 [MIT](LICENSE)
