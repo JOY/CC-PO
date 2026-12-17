@@ -1384,6 +1384,24 @@ Antigravity.
     `P0`/`P1` findings, do not push commits to an open PR for `P2`/`P3` nit
     suggestions—reply, log a follow-up item if worthwhile, and merge immediately.
 
+### Upgrading to 2.28.1
+
+- **Compact GraphQL CI-rollup fallback for large repos (`agy-gatekeeper.mjs`):**
+  - When `gh pr list --json ...,statusCheckRollup,comments` hits GitHub HTTP 502/504
+    timeouts on repos with many CI checks per PR (e.g. `DOS/Ludy` with 60+ checks),
+    `defaultQueryOpenPrs()` now falls back to a compact `gh api graphql` query
+    fetching `statusCheckRollup { state }` and `comments(last: 1)` before falling
+    back to check-less `midFields`. This eliminates the `ci:0/0/0/0` blind spot so
+    failing PRs immediately trigger `pr-state-changed` and the 25m `backlog` tier.
+- **Production release wake (`prod-release-shipped`) & `awaiting-prod` heartbeat cap (`gatekeeper-core.mjs`):**
+  - When any PO holds open `ready-for-prod` issues, `agy-gatekeeper.mjs` tracks the
+    Production branch head SHA (`defaultQueryProductionRefSha`, cached 180s in shared
+    `gh-cache/`). As soon as `main` advances, `evaluateSignals()` fires
+    `prod-release-shipped` so waiting POs verify live Production and close issues
+    within 10 minutes instead of sleeping through a 12-hour idle heartbeat.
+  - POs with open `ready-for-prod` issues and 0 active work also cap their safety
+    heartbeat at the active cadence (`awaiting-prod`, default 180m) instead of 720m.
+
 ## License
 
 [MIT](LICENSE)

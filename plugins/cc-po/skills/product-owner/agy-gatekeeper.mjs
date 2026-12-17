@@ -43,6 +43,7 @@ import {
   inferProfileName,
   isMultiSignalMode,
   isPausedCheckIn,
+  normalizeLabelNames,
   parseTimeMs,
   readJsonState,
   releasePoLock,
@@ -510,6 +511,10 @@ function buildWakeMessage({ po, config, evalResult, restartTimes, nowIso, useMul
     if (untriagedIssueNumbers.length > 0 && !evalResult.isPaused) {
       message += ` Untriaged open issues (no line:* label, ${untriagedIssueNumbers.length}): ${formatIssueSample(untriagedIssueNumbers, 5)} — triage and label if within your repo scope.`;
     }
+    if (evalResult.signals?.prodReleaseShipped) {
+      const { prevSha, currentSha } = evalResult.signals.prodReleaseShipped;
+      message += ` Production branch advanced (${String(prevSha).slice(0, 7)} -> ${String(currentSha).slice(0, 7)}) while ${readyForProdIssueNumbers.length} ready-for-prod issue(s) are open (${formatIssueSample(readyForProdIssueNumbers, 6)}). Action required: verify if your fixes are now live in Production and close verified issues (with done: comments); if still waiting for a later batch, report briefly.`;
+    }
     if (readyForProdIssueNumbers.length > 0 && !evalResult.isPaused) {
       message += ` Ready-for-prod issues awaiting Production release (${readyForProdIssueNumbers.length}): ${formatIssueSample(readyForProdIssueNumbers, 5)} — check if a dev->main promotion batch or Production/pilot tag cut is due; if waiting on ${owner}'s release or next-stage approval and no popup is open, you MUST call ask_question popup with concrete ${language} options (never just write "waiting for your approval" in plain text and end the turn).`;
     }
@@ -553,6 +558,7 @@ export function evaluateGatekeeper({
   restartTimes,
   openPrs,
   openIssues = null,
+  prodRefSha = '',
   prevState = null,
   nowMs = Date.now(),
   legacyMode = false,
@@ -585,6 +591,7 @@ export function evaluateGatekeeper({
       restartTimes,
       openPrs,
       openIssues,
+      prodRefSha,
       prevPoState,
       config: {
         ...config,
@@ -861,6 +868,86 @@ export function writeSharedGhCache(cacheDir, key, items, nowMs = Date.now(), { r
   }
 }
 
+const COMPACT_OPEN_PRS_GRAPHQL = 'query($owner:String!,$name:String!){repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:50,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{isDraft number mergeStateStatus reviewDecision headRefOid updatedAt labels(first:20){nodes{name}} comments(last:1){totalCount nodes{createdAt updatedAt author{login}}} commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}';
+const SAFE_BRANCH_RE = /^[A-Za-z0-9._/-]{1,120}$/;
+
+function mapRollupStateToChecks(rollupState) {
+  const s = String(rollupState || '').toUpperCase();
+  if (s === 'FAILURE' || s === 'ERROR') {
+    return [{ conclusion: s, status: 'COMPLETED', state: s }];
+  }
+  if (s === 'SUCCESS') {
+    return [{ conclusion: 'SUCCESS', status: 'COMPLETED', state: 'SUCCESS' }];
+  }
+  if (s === 'PENDING' || s === 'EXPECTED') {
+    return [{ conclusion: '', status: 'IN_PROGRESS', state: s }];
+  }
+  return [];
+}
+
+export function queryCompactOpenPrsGraphql(repo, execSync = spawnSync) {
+  if (!REPO_RE.test(repo)) throw new Error('invalid repo name');
+  const [owner, name] = repo.split('/');
+  const res = execSync(
+    'gh',
+    ['api', 'graphql', '-F', `owner=${owner}`, '-F', `name=${name}`, '-f', `query=${COMPACT_OPEN_PRS_GRAPHQL}`],
+    { encoding: 'utf8', shell: false, timeout: 25_000 },
+  );
+  if (res.status !== 0) {
+    if (GH_RATE_LIMIT_RE.test(res.stderr || '')) {
+      throw new Error((res.stderr || 'gh api graphql rate limited').trim().split(/\r?\n/)[0]);
+    }
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(res.stdout || '{}');
+    const nodes = parsed?.data?.repository?.pullRequests?.nodes;
+    if (!Array.isArray(nodes)) return null;
+    return nodes
+      .filter((pr) => pr && !pr.isDraft)
+      .map((pr) => {
+        const rollupState = pr?.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? '';
+        const commentNodes = Array.isArray(pr?.comments?.nodes) ? pr.comments.nodes : [];
+        const totalCount = Number.isInteger(pr?.comments?.totalCount)
+          ? pr.comments.totalCount
+          : commentNodes.length;
+        return {
+          isDraft: false,
+          number: pr.number,
+          labels: Array.isArray(pr?.labels?.nodes) ? pr.labels.nodes : [],
+          mergeStateStatus: pr.mergeStateStatus ?? '',
+          reviewDecision: pr.reviewDecision ?? '',
+          headRefOid: pr.headRefOid ?? '',
+          updatedAt: pr.updatedAt ?? '',
+          statusCheckRollup: mapRollupStateToChecks(rollupState),
+          comments: { totalCount, nodes: commentNodes },
+        };
+      });
+  } catch {
+    return null;
+  }
+}
+
+export function defaultQueryProductionRefSha(repo, branch = 'main', execSync = spawnSync) {
+  if (!REPO_RE.test(repo)) throw new Error('invalid repo name');
+  const safeBranch = typeof branch === 'string' && SAFE_BRANCH_RE.test(branch.trim())
+    ? branch.trim()
+    : 'main';
+  const res = execSync(
+    'gh',
+    ['api', `repos/${repo}/git/ref/heads/${safeBranch}`, '--jq', '.object.sha'],
+    { encoding: 'utf8', shell: false, timeout: 15_000 },
+  );
+  if (res.status !== 0) {
+    if (GH_RATE_LIMIT_RE.test(res.stderr || '')) {
+      throw new Error((res.stderr || 'gh api rate limited').trim().split(/\r?\n/)[0]);
+    }
+    return '';
+  }
+  const sha = String(res.stdout || '').trim();
+  return /^[0-9a-f]{7,40}$/i.test(sha) ? sha.toLowerCase() : '';
+}
+
 export function defaultQueryOpenPrs(repo, execSync = spawnSync) {
   if (!REPO_RE.test(repo)) throw new Error('invalid repo name');
   const fullFields = 'isDraft,number,labels,mergeStateStatus,reviewDecision,headRefOid,updatedAt,statusCheckRollup,comments';
@@ -874,8 +961,13 @@ export function defaultQueryOpenPrs(repo, execSync = spawnSync) {
 
   let res = runPrList(50, fullFields);
   if (res.status !== 0 && !GH_RATE_LIMIT_RE.test(res.stderr || '')) {
-    // Fallback on non-rate-limit failures (HTTP 502/504 GraphQL timeout on large repos, unknown field, etc.)
-    // to midFields (keeps mergeStateStatus/reviewDecision/headRefOid without heavy nested GraphQL).
+    // Tier 2: compact GraphQL rollup fallback preserves statusCheckRollup.state (FAILURE/SUCCESS/PENDING)
+    // and latest comment metadata on large repos where full gh pr list hits HTTP 502/504 timeouts.
+    if (!/unknown json field/i.test(res.stderr || '')) {
+      const compactPrs = queryCompactOpenPrsGraphql(repo, execSync);
+      if (Array.isArray(compactPrs)) return compactPrs;
+    }
+    // Tier 3/4: midFields (and baseFields on older gh CLI lacking a field) if GraphQL is unavailable.
     res = runPrList(100, midFields);
     if (res.status !== 0 && !GH_RATE_LIMIT_RE.test(res.stderr || '') && /unknown json field/i.test(res.stderr || '')) {
       res = runPrList(100, baseFields);
@@ -1540,12 +1632,45 @@ export function runGatekeeper(configPath, deps = {}) {
       }
     }
 
+    let prodRefSha = '';
+    const prodBranch = (typeof config.productionBranch === 'string' && config.productionBranch.trim())
+      ? config.productionBranch.trim()
+      : 'main';
+    const hasReadyForProdOpenIssues = Array.isArray(openIssues)
+      && openIssues.some((issue) => normalizeLabelNames(issue?.labels).some((l) => /^ready[-_ ]?for[-_ ]?prod$/i.test(l)));
+    const shouldQueryProdRef = Boolean(deps.queryProductionRefSha)
+      || (!deps.queryOpenPrs && !deps.queryOpenIssues && isMultiSignalMode(config, { legacyMode: deps.legacyMode }) && hasReadyForProdOpenIssues);
+    if (shouldQueryProdRef) {
+      const prodRefCacheKey = `gk-prodref-${config.repo}-${prodBranch}`;
+      try {
+        const cachedProdRef = (!deps.queryProductionRefSha && ghCacheDir)
+          ? readSharedGhCache(ghCacheDir, prodRefCacheKey, ghIssueCacheTtlMs, nowMs)
+          : null;
+        if (cachedProdRef?.hit) {
+          prodRefSha = typeof cachedProdRef.items?.[0] === 'string' ? cachedProdRef.items[0] : '';
+        } else {
+          prodRefSha = deps.queryProductionRefSha
+            ? deps.queryProductionRefSha(config.repo, prodBranch)
+            : defaultQueryProductionRefSha(config.repo, prodBranch, spawnSync);
+          if (!deps.queryProductionRefSha && ghCacheDir && prodRefSha) {
+            writeSharedGhCache(ghCacheDir, prodRefCacheKey, [prodRefSha], nowMs);
+          }
+        }
+      } catch (err) {
+        if (!deps.queryProductionRefSha && ghCacheDir && GH_RATE_LIMIT_RE.test(err.message || '')) {
+          writeSharedGhCache(ghCacheDir, prodRefCacheKey, null, nowMs, { rateLimited: true });
+        }
+        process.stderr.write(`gatekeeper prod ref error: ${err.message}\n`);
+      }
+    }
+
     const { actions, nextPoStates } = evaluateGatekeeper({
       config,
       poInspections,
       restartTimes,
       openPrs,
       openIssues,
+      prodRefSha,
       prevState,
       nowMs,
       legacyMode: Boolean(deps.legacyMode),
