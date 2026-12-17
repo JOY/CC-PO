@@ -552,6 +552,7 @@ export function evaluateSignals({
   restartTimes = {},
   openPrs = null,
   openIssues = null,
+  prodRefSha = '',
   prevPoState = null,
   config = {},
   nowMs = Date.now(),
@@ -1106,12 +1107,38 @@ export function evaluateSignals({
     }
   }
 
+  // Signal 5b: prod-release-shipped (multi-signal mode).
+  // Wakes a PO holding open ready-for-prod issues as soon as the Production branch advances,
+  // instead of sleeping for the 12h idle heartbeat while live verification is overdue.
+  const currentProdRefSha = typeof prodRefSha === 'string' && /^[0-9a-f]{7,40}$/i.test(prodRefSha.trim())
+    ? prodRefSha.trim().toLowerCase()
+    : '';
+  const prevProdRefSha = typeof prevPoState?.lastProdRefSha === 'string'
+    ? prevPoState.lastProdRefSha.trim().toLowerCase()
+    : '';
+  if (
+    useMultiSignal
+    && !poIsPaused
+    && currentProdRefSha
+    && prevProdRefSha
+    && currentProdRefSha !== prevProdRefSha
+    && readyForProdIssueNumbers.length > 0
+  ) {
+    reasons.push('prod-release-shipped');
+    signals.prodReleaseShipped = {
+      prevSha: prevProdRefSha,
+      currentSha: currentProdRefSha,
+      readyForProdCount: readyForProdIssueNumbers.length,
+    };
+  }
+
   // Signal 6: safety-heartbeat (replaces legacy quiet in multi-signal mode).
   // Gate on max(lastPlannerMs, prevSentAtMs) so a queued wake can never re-fire safety-heartbeat every 10m.
-  // 4 tiers:
+  // 5 tiers:
   //   - backlog (0 healthy PRs, 0 subagents, >=1 dispatchable issue or stalled PR): 25m -> 50m -> 100m -> 360m
   //   - active (healthy open PRs or active subagents): 180m
   //   - empty-brainstorm (one-shot 25m nudge after a line transitions to 0 PRs / 0 dispatchable work without a popup)
+  //   - awaiting-prod (0 active work, >=1 open ready-for-prod issue): capped at active heartbeat (180m) instead of 720m
   //   - idle (truly empty after one-shot brainstorm, or paused): 720m
   const idleMs = nowMs - lastPlannerMs;
   const heartbeatIdleMs = nowMs - Math.max(lastPlannerMs, prevSentAtMs);
@@ -1200,6 +1227,9 @@ export function evaluateSignals({
     } else if (emptyBrainstormEligible) {
       mode = 'empty-brainstorm';
       thresholdMin = hbDispatchMin;
+    } else if (readyForProdIssueNumbers.length > 0) {
+      mode = 'awaiting-prod';
+      thresholdMin = Math.min(hbIdleMin, hbActiveMin);
     }
 
     if (heartbeatIdleMs >= thresholdMin * 60_000) {
@@ -1232,6 +1262,7 @@ export function evaluateSignals({
     ...preservedState,
     prFingerprints: validOpenPrs !== null ? currentPrFingerprints : (preservedState.prFingerprints ?? {}),
     issueFingerprints: Array.isArray(openIssues) ? currentIssueFingerprints : (preservedState.issueFingerprints ?? {}),
+    lastProdRefSha: currentProdRefSha || (preservedState.lastProdRefSha ?? ''),
     subagentAlertedAt: nextSubAlerts,
     issueAlertedAt: nextIssueAlerts,
     subagentQuotaProbe: nextSubQuotaProbe,

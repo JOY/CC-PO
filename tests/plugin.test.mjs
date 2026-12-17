@@ -35,12 +35,14 @@ import {
   DEFAULT_GH_PR_CACHE_TTL_MS,
   defaultQueryOpenIssues,
   defaultQueryOpenPrs,
+  defaultQueryProductionRefSha,
   evaluateGatekeeper,
   expandHome,
   extractActiveCheckInIds,
   inspectConversation,
   isGatekeeperWakeText,
   pickAppStartTime,
+  queryCompactOpenPrsGraphql,
   readSharedGhCache,
   readTurnStatus,
   resolveAgentApiCommand,
@@ -836,9 +838,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.28.0 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.28.0');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.28.0');
+test('the version is 2.28.1 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.28.1');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.28.1');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -3357,12 +3359,17 @@ test('2.18.0 live bugfix #1: defaultQueryOpenPrs, queryClaudeOpenPrs, and open-i
     ['agy-gatekeeper', defaultQueryOpenPrs, defaultQueryOpenIssues],
     ['claude-gatekeeper-eval', queryClaudeOpenPrs, queryClaudeOpenIssues],
   ]) {
-    // Tier 1 (fullFields, limit 50) fails with HTTP 502 -> falls back to Tier 2 (midFields, limit 100).
+    // Tier 1 (fullFields, limit 50) fails with HTTP 502 -> agy-gatekeeper tries compact GraphQL first,
+    // and if GraphQL is unavailable/non-GraphQL falls back to midFields (limit 100); claude-gatekeeper falls back directly to midFields.
+    const isAgy = label === 'agy-gatekeeper';
     const calls502 = [];
     const prsFromMid = queryPrs('DOS/DOS.AI', (cmd, args) => {
       calls502.push({ cmd, args });
       if (calls502.length === 1) {
         return { status: 1, stdout: '', stderr: 'GraphQL: Something went wrong while executing your query (HTTP 502)' };
+      }
+      if (isAgy && args[0] === 'api' && args[1] === 'graphql') {
+        return { status: 1, stdout: '', stderr: 'HTTP 502 Bad Gateway' };
       }
       return {
         status: 0,
@@ -3370,39 +3377,46 @@ test('2.18.0 live bugfix #1: defaultQueryOpenPrs, queryClaudeOpenPrs, and open-i
         stderr: '',
       };
     });
-    assert.equal(calls502.length, 2, `${label}: expected 2 calls on 502 fallback`);
+    const midIdx = isAgy ? 2 : 1;
+    assert.equal(calls502.length, isAgy ? 3 : 2, `${label}: expected fallback calls on 502`);
     assert.equal(calls502[0].args[calls502[0].args.indexOf('--limit') + 1], '50', `${label}: tier 1 limit`);
     assert.match(calls502[0].args[calls502[0].args.indexOf('--json') + 1], /statusCheckRollup,comments/);
-    assert.equal(calls502[1].args[calls502[1].args.indexOf('--limit') + 1], '100', `${label}: tier 2 limit`);
+    if (isAgy) {
+      assert.equal(calls502[1].args[0], 'api');
+      assert.equal(calls502[1].args[1], 'graphql');
+    }
+    assert.equal(calls502[midIdx].args[calls502[midIdx].args.indexOf('--limit') + 1], '100', `${label}: midFields limit`);
     assert.match(
-      calls502[1].args[calls502[1].args.indexOf('--json') + 1],
+      calls502[midIdx].args[calls502[midIdx].args.indexOf('--json') + 1],
       /^(?:isDraft,)?number,labels,mergeStateStatus,reviewDecision,headRefOid,updatedAt$/,
-      `${label}: tier 2 midFields`,
+      `${label}: midFields`,
     );
     assert.equal(prsFromMid.length, 1);
     assert.equal(prsFromMid[0].number, 7978);
 
-    // Tier 1 fails with HTTP 504, Tier 2 fails with unknown json field -> falls back to Tier 3 (baseFields, limit 100).
+    // Tier 1 fails with HTTP 504, (agy GraphQL unavailable), midFields fails with unknown json field -> falls back to baseFields (limit 100).
     const calls3Tier = [];
     const prsFromBase = queryPrs('DOS/DOS.AI', (cmd, args) => {
       calls3Tier.push({ cmd, args });
       if (calls3Tier.length === 1) return { status: 1, stdout: '', stderr: 'HTTP 504: Gateway Timeout' };
-      if (calls3Tier.length === 2) return { status: 1, stdout: '', stderr: 'Unknown JSON field: "reviewDecision"' };
+      if (isAgy && args[0] === 'api' && args[1] === 'graphql') return { status: 1, stdout: '', stderr: 'HTTP 504' };
+      if (calls3Tier.length === (isAgy ? 3 : 2)) return { status: 1, stdout: '', stderr: 'Unknown JSON field: "reviewDecision"' };
       return {
         status: 0,
         stdout: JSON.stringify([{ number: 7979, labels: [{ name: 'line:platform' }], mergeStateStatus: 'CLEAN', updatedAt: '2026-11-21T15:05:00Z' }]),
         stderr: '',
       };
     });
-    assert.equal(calls3Tier.length, 3, `${label}: expected 3-tier fallback`);
+    const baseIdx = isAgy ? 3 : 2;
+    assert.equal(calls3Tier.length, isAgy ? 4 : 3, `${label}: expected baseFields fallback`);
     assert.equal(
-      calls3Tier[2].args[calls3Tier[2].args.indexOf('--json') + 1],
+      calls3Tier[baseIdx].args[calls3Tier[baseIdx].args.indexOf('--json') + 1],
       'number,labels,mergeStateStatus,updatedAt',
-      `${label}: tier 3 baseFields`,
+      `${label}: baseFields`,
     );
     assert.equal(prsFromBase[0].number, 7979);
 
-    // Tier 2 failure unrelated to unknown json field stops and throws cleanly.
+    // Non-unknown-field failure on midFields stops and throws cleanly.
     const callsHardErr = [];
     assert.throws(
       () => queryPrs('DOS/DOS.AI', (cmd, args) => {
@@ -3411,7 +3425,7 @@ test('2.18.0 live bugfix #1: defaultQueryOpenPrs, queryClaudeOpenPrs, and open-i
       }),
       /HTTP 500/,
     );
-    assert.equal(callsHardErr.length, 2);
+    assert.equal(callsHardErr.length, isAgy ? 3 : 2);
 
     // Open issues query: Tier 1 (limit 50 with comments) fails with HTTP 502 -> falls back to Tier 2 (limit 100 without comments).
     const issueCalls = [];
@@ -6098,4 +6112,185 @@ test('2.28.0 codifies Pre-PR Quality Gate (no push-and-pray) and Post-CI P2/P3 N
   assert.match(agyHost, /gh-pre-pr-gate\.mjs/);
   assert.match(agyHost, /Post-CI P2\/P3 Nit Freeze/);
   assert.match(read('README.md'), /### Upgrading to 2\.28\.0/);
+});
+
+test('2.28.1 compact GraphQL fallback preserves CI failure/success/pending & comments on large repos, and prod-release-shipped wakes ready-for-prod POs', () => {
+  // 1) Compact GraphQL fallback on HTTP 504 preserves CI rollup state & comments (eliminates ci:0/0/0/0 blind spot).
+  const calls = [];
+  const prs = defaultQueryOpenPrs('DOS/Ludy', (cmd, args) => {
+    calls.push({ cmd, args });
+    if (calls.length === 1) {
+      return { status: 1, stdout: '', stderr: 'GraphQL: Something went wrong while executing your query (HTTP 504)' };
+    }
+    return {
+      status: 0,
+      stdout: JSON.stringify({
+        data: {
+          repository: {
+            pullRequests: {
+              nodes: [
+                {
+                  isDraft: false,
+                  number: 9465,
+                  mergeStateStatus: 'BLOCKED',
+                  reviewDecision: 'APPROVED',
+                  headRefOid: 'deadbeef1234',
+                  updatedAt: '2026-12-17T01:10:00Z',
+                  labels: { nodes: [{ name: 'line:accounting' }] },
+                  comments: { totalCount: 4, nodes: [{ createdAt: '2026-12-17T01:05:00Z', updatedAt: '2026-12-17T01:05:00Z', author: { login: 'JOY' } }] },
+                  commits: { nodes: [{ commit: { statusCheckRollup: { state: 'FAILURE' } } }] },
+                },
+                {
+                  isDraft: false,
+                  number: 9445,
+                  mergeStateStatus: 'CLEAN',
+                  reviewDecision: 'APPROVED',
+                  headRefOid: 'cafebabe5678',
+                  updatedAt: '2026-12-17T01:12:00Z',
+                  labels: { nodes: [{ name: 'shared-core' }] },
+                  comments: { totalCount: 2, nodes: [] },
+                  commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] },
+                },
+                {
+                  isDraft: false,
+                  number: 9489,
+                  mergeStateStatus: 'BLOCKED',
+                  reviewDecision: 'APPROVED',
+                  headRefOid: '11223344',
+                  updatedAt: '2026-12-17T01:15:00Z',
+                  labels: { nodes: [{ name: 'line:accounting' }] },
+                  comments: { totalCount: 1, nodes: [] },
+                  commits: { nodes: [{ commit: { statusCheckRollup: { state: 'PENDING' } } }] },
+                },
+                {
+                  isDraft: true,
+                  number: 9398,
+                  mergeStateStatus: 'BLOCKED',
+                  reviewDecision: null,
+                  headRefOid: '99999999',
+                  updatedAt: '2026-12-17T01:00:00Z',
+                  labels: { nodes: [] },
+                  comments: { totalCount: 0, nodes: [] },
+                  commits: { nodes: [{ commit: { statusCheckRollup: { state: 'FAILURE' } } }] },
+                },
+              ],
+            },
+          },
+        },
+      }),
+      stderr: '',
+    };
+  });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].args[0], 'api');
+  assert.equal(calls[1].args[1], 'graphql');
+  assert.equal(prs.length, 3, 'draft PR #9398 filtered out');
+  assert.match(buildPrFingerprint(prs[0]), /\|ci:0\/1\/0\/1\|c:4@2026-12-17T01:05:00Z:JOY$/);
+  assert.match(buildPrFingerprint(prs[1]), /\|ci:1\/0\/0\/1\|c:2@:/);
+  assert.match(buildPrFingerprint(prs[2]), /\|ci:0\/0\/1\/1\|c:1@:/);
+  assert.equal(typeof queryCompactOpenPrsGraphql, 'function');
+
+  // Failing BLOCKED PR from compact GraphQL is detected as stalledPr AND triggers pr-state-changed.
+  const t0 = Date.parse('2026-12-17T01:40:00Z');
+  const acctEval = evaluateSignals({
+    po: { title: 'Accounting PO', label: 'line:accounting' },
+    session: { conversationId: '5e11740b-a747-40d0-9dea-82659a1452c2', lastPlannerMs: t0 - 60 * 60_000, lastActivityMs: t0 - 60 * 60_000, isRunning: false },
+    openPrs: [prs[0]],
+    openIssues: [],
+    prevPoState: { prFingerprints: { 9465: 'pr:9465|ms:BLOCKED|rd:APPROVED|sha:deadbeef1234|upd:2026-12-17T00:30:00Z|ci:0/0/1/1|c:3@2026-12-17T00:30:00Z:JOY' }, lastEvaluatedAtMs: t0 - 10 * 60_000 },
+    nowMs: t0,
+    config: { repo: 'DOS/Ludy', heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
+  });
+  assert.equal(acctEval.shouldWake, true);
+  assert.ok(acctEval.reasons.includes('pr-state-changed'), 'CI PENDING -> FAILURE wakes PO immediately');
+  assert.equal(acctEval.stalledPrs.length, 1);
+  assert.equal(acctEval.stalledPrs[0].ciFail, 1);
+
+  // 2) defaultQueryProductionRefSha parses valid SHA, ignores 404, throws on HTTP 403 rate limit.
+  assert.equal(
+    defaultQueryProductionRefSha('DOS/Ludy', 'main', () => ({ status: 0, stdout: 'ace9b6f6c28c1111222233334444555566667777\n', stderr: '' })),
+    'ace9b6f6c28c1111222233334444555566667777',
+  );
+  assert.equal(
+    defaultQueryProductionRefSha('DOS/Ludy', 'main', () => ({ status: 1, stdout: '', stderr: 'HTTP 404: Not Found' })),
+    '',
+  );
+  assert.throws(
+    () => defaultQueryProductionRefSha('DOS/Ludy', 'main', () => ({ status: 1, stdout: '', stderr: 'HTTP 403: API rate limit exceeded' })),
+    /rate limit/i,
+  );
+
+  // 3) prod-release-shipped wakes ready-for-prod PO when main advances (e.g. eSign PO after Batch 72b),
+  //    does NOT wake on first seed or unchanged SHA, does NOT wake PO with 0 ready-for-prod issues,
+  //    and awaiting-prod caps idle heartbeat at 180m (instead of 720m).
+  const esignIssues = [
+    { number: 9309, state: 'OPEN', labels: [{ name: 'line:esign' }, { name: 'ready-for-prod' }], updatedAt: '2026-12-16T15:00:00Z', comments: [] },
+    { number: 9333, state: 'OPEN', labels: [{ name: 'line:esign' }, { name: 'ready-for-prod' }], updatedAt: '2026-12-16T16:00:00Z', comments: [] },
+  ];
+  const esignPrevFps = Object.fromEntries(esignIssues.map((i) => [String(i.number), buildIssueFingerprint(i)]));
+  const seedRes = evaluateSignals({
+    po: { title: 'eSign PO', label: 'line:esign' },
+    session: { conversationId: 'd7c5bf8c-bf24-4ebe-ad25-8fa82aa5dbdd', lastPlannerMs: t0 - 60 * 60_000, lastActivityMs: t0 - 60 * 60_000, isRunning: false },
+    openPrs: [],
+    openIssues: esignIssues,
+    prodRefSha: '1111111111111111111111111111111111111111',
+    prevPoState: { prFingerprints: {}, issueFingerprints: esignPrevFps, emptyBrainstormSentAtMs: t0 - 120 * 60_000, wakePromptVersion: WAKE_PROMPT_VERSION },
+    nowMs: t0,
+    config: { repo: 'DOS/Ludy', heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
+  });
+  assert.equal(seedRes.shouldWake, false, 'first seed of lastProdRefSha must not spurious-wake');
+  assert.equal(seedRes.nextPoState.lastProdRefSha, '1111111111111111111111111111111111111111');
+
+  const shippedGate = evaluateGatekeeper({
+    config: {
+      repo: 'DOS/Ludy',
+      owner: 'JOY',
+      language: 'Vietnamese',
+      heartbeatActiveMinutes: 180,
+      heartbeatIdleMinutes: 720,
+      pos: [{ title: 'eSign PO', conversationId: 'd7c5bf8c-bf24-4ebe-ad25-8fa82aa5dbdd', label: 'line:esign' }],
+    },
+    poInspections: new Map([['eSign PO', {
+      po: { conversationId: 'd7c5bf8c-bf24-4ebe-ad25-8fa82aa5dbdd', lastPlannerMs: t0 - 60 * 60_000, lastActivityMs: t0 - 60 * 60_000, isRunning: false },
+      subSessions: [],
+    }]]),
+    restartTimes: { bootTime: '2026-12-10T00:00:00Z', appStartTime: '2026-12-10T00:00:00Z' },
+    openPrs: [],
+    openIssues: esignIssues,
+    prodRefSha: 'ace9b6f6c28c1111222233334444555566667777',
+    prevState: { poStates: { 'd7c5bf8c-bf24-4ebe-ad25-8fa82aa5dbdd': seedRes.nextPoState } },
+    nowMs: t0 + 10 * 60_000,
+  });
+  assert.ok(shippedGate.actions[0].reasons.includes('prod-release-shipped'), 'main advance wakes ready-for-prod PO');
+  assert.match(shippedGate.actions[0].message, /Production branch advanced \(1111111 -> ace9b6f\)/);
+  assert.equal(shippedGate.nextPoStates['d7c5bf8c-bf24-4ebe-ad25-8fa82aa5dbdd'].lastProdRefSha, 'ace9b6f6c28c1111222233334444555566667777');
+
+  // PO with 0 ready-for-prod issues does NOT wake on prodRefSha change.
+  const noProdRes = evaluateSignals({
+    po: { title: 'Empty PO', label: 'line:esign' },
+    session: { conversationId: 'd7c5bf8c-bf24-4ebe-ad25-8fa82aa5dbdd', lastPlannerMs: t0 - 60 * 60_000, lastActivityMs: t0 - 60 * 60_000, isRunning: false },
+    openPrs: [],
+    openIssues: [],
+    prodRefSha: 'ace9b6f6c28c1111222233334444555566667777',
+    prevPoState: { prFingerprints: {}, issueFingerprints: {}, lastProdRefSha: '1111111111111111111111111111111111111111', emptyBrainstormSentAtMs: t0 - 120 * 60_000, wakePromptVersion: WAKE_PROMPT_VERSION },
+    nowMs: t0 + 10 * 60_000,
+    config: { repo: 'DOS/Ludy', heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
+  });
+  assert.equal(noProdRes.shouldWake, false, 'PO with 0 ready-for-prod issues ignores prodRefSha advance');
+
+  // awaiting-prod caps idle heartbeat at 180m (not 720m) even when prodRefSha has not changed yet.
+  const awaitingProdRes = evaluateSignals({
+    po: { title: 'eSign PO', label: 'line:esign' },
+    session: { conversationId: 'd7c5bf8c-bf24-4ebe-ad25-8fa82aa5dbdd', lastPlannerMs: t0 - 185 * 60_000, lastActivityMs: t0 - 185 * 60_000, isRunning: false },
+    openPrs: [],
+    openIssues: esignIssues,
+    prodRefSha: 'ace9b6f6c28c1111222233334444555566667777',
+    prevPoState: { prFingerprints: {}, issueFingerprints: esignPrevFps, lastProdRefSha: 'ace9b6f6c28c1111222233334444555566667777', emptyBrainstormSentAtMs: t0 - 200 * 60_000, wakePromptVersion: WAKE_PROMPT_VERSION },
+    nowMs: t0,
+    config: { repo: 'DOS/Ludy', heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
+  });
+  assert.equal(awaitingProdRes.shouldWake, true);
+  assert.equal(awaitingProdRes.signals.safetyHeartbeat.mode, 'awaiting-prod');
+  assert.equal(awaitingProdRes.signals.safetyHeartbeat.thresholdMinutes, 180);
+  assert.match(read('README.md'), /### Upgrading to 2\.28\.1/);
 });
