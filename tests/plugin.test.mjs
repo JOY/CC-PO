@@ -86,6 +86,8 @@ import { runHook as runClaudePreToolGuardHook } from '../plugins/cc-po/hooks/cla
 import { runHook as runClaudePermissionDeniedHook } from '../plugins/cc-po/hooks/claude-permission-denied.mjs';
 import {
   evaluateCommandSafety,
+  evaluatePollingGuard,
+  evaluateSubagentModel,
   parseBranchConfig,
   runHook as runAgyPreToolGuardHook,
   splitTopLevelShellCommands,
@@ -838,9 +840,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.28.2 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.28.2');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.28.2');
+test('the version is 2.29.0 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.29.0');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.29.0');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -1381,22 +1383,22 @@ test('the gatekeeper and watchdog restart check covers Windows, macOS and Linux 
   assert.match(readme, /The `PowerShell\(\.\.\.\)` entries are for Windows only/);
 });
 
-// 2.13.0 - 2.14.1 (+ 2026-12-15 update): Antigravity's Orchestrator model choice, Antigravity agent_model clauses, flagship-tier reviews, and Model: "pro" / gemini-4-neon-high rules.
-test('the Antigravity rules cover Orchestrator, Model: "pro", gemini-4-neon-high, flagship tier and quota', () => {
+// 2.13.0 - 2.14.1 (+ 2026-12-17 v2.29.0 update): Antigravity's Orchestrator model choice, Antigravity agent_model clauses, flagship-tier reviews, and Model: "inherit" / gemini-4-neon-high rules.
+test('the Antigravity rules cover Orchestrator, Model: "inherit", gemini-4-neon-high, flagship tier and quota', () => {
   const rules = flatten(readAntigravityBundle().replace(/\r\n/g, '\n'));
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   const schema = flatten(read('plugins/cc-po/skills/product-owner/config-schema.md').replace(/\r\n/g, '\n'));
   assert.match(rules, /## Models and Orchestrator/);
-  assert.match(rules, /\*\*ALWAYS `Model: "pro"`\*\* \(never `flash`, `flash_lite`, or Hydrogen/);
-  assert.match(rules, /1\. \*\*Tier-enum tools \(`invoke_subagent`\):\*\* When a tool only offers tier enums \(`inherit`, `flash_lite`, `flash`, `pro`\) and cannot pick an exact model ID, \*\*ALWAYS pass `Model: "pro"`\*\*/);
+  assert.match(rules, /\*\*ALWAYS `Model: "inherit"`\*\* \(never `pro`, `flash`, `flash_lite`, or Hydrogen/);
+  assert.match(rules, /1\. \*\*Tier-enum tools \(`invoke_subagent`\):\*\* When a tool only offers tier enums \(`inherit`, `flash_lite`, `flash`, `pro`\) and cannot pick an exact model ID, \*\*ALWAYS pass `Model: "inherit"`\*\*/);
   assert.match(rules, /2\. \*\*Exact-model-ID tools and configs \(`swarm`, `agentapi --model`, gatekeeper `recoveryFallbackModel` \/ `fallbackModel`\):\*\* Whenever a tool or config accepts an exact model ID, \*\*ALWAYS select `gemini-4-neon-high` \(`Gemini 4 Neon \(High\)`\)\*\*/);
   assert.match(rules, /report the mismatch once in its digest/);
   assert.match(rules, /`Orchestrator \(Carbon\)` \(model id `gemini-pro-orchestrator`\), `Orchestrator \(Argon\)` \(model id `gemini-pro-orchestrator-argon`\), and `Orchestrator \(Neon\)` \(model id `gemini-pro-orchestrator-neon`\)/);
-  assert.match(rules, /prefer `TypeName: "research"`, \*\*ALWAYS `Model: "pro"`\*\* for read-only tasks such as an independent security review or sprint audit so no write or shell tools are exposed/);
-  assert.match(rules, /cheaper `flash` \/ `flash_lite` \/ Hydrogen overrides are \*\*disallowed\*\* on Antigravity even for read-only lookups and searches/);
+  assert.match(rules, /prefer `TypeName: "research"`, \*\*ALWAYS `Model: "inherit"`\*\* for read-only tasks such as an independent security review or sprint audit so no write or shell tools are exposed/);
+  assert.match(rules, /`pro` \/ `flash` \/ `flash_lite` \/ Hydrogen overrides are \*\*disallowed\*\* on Antigravity even for read-only lookups and searches/);
   assert.match(rules, /An `agent_model` \(or `Antigravity:` clause\) naming an Orchestrator or Neon id is met when the owner runs the PO on that choice; otherwise it is the mismatch case above/);
   assert.match(rules, /the PO ends it \(`manage_subagents`, `Action: "kill"`\), posts `model-exception: ended`/);
-  assert.match(rules, /`Claude Opus`, `Gemini 4 Neon \(High\)` \(`gemini-4-neon-high` \/ `gemini-4-neon-xhigh`\), and `Gemini 4 Carbon` satisfy that tier with zero delegation to a smaller model, and `Orchestrator \(Carbon\)` \/ `Orchestrator \(Neon\)` \(via a fresh-context `TypeName: "research"`, `Model: "pro"` subagent\) satisfy it too unless the repository's rules forbid routing substeps to Hydrogen on that gate/);
+  assert.match(rules, /`Claude Opus`, `Gemini 4 Neon \(High\)` \(`gemini-4-neon-high` \/ `gemini-4-neon-xhigh`\), and `Gemini 4 Carbon` satisfy that tier with zero delegation to a smaller model, and `Orchestrator \(Carbon\)` \/ `Orchestrator \(Neon\)` \(via a fresh-context `TypeName: "research"`, `Model: "inherit"` subagent\) satisfy it too unless the repository's rules forbid routing substeps to Hydrogen on that gate/);
   assert.match(rules, /Whenever the reviewer's actual model \(or review subagent, for example running a security review as `TypeName: "self"` under Orchestrator instead of `TypeName: "research"`, or running on Orchestrator when the repository forbids Hydrogen delegation on that review\) does not satisfy the required tier, configured `Antigravity:` equivalent, or single-vendor pinned model, the PO does not count that work as done/);
   assert.match(rules, /holds the gate \(the PR does not merge\) until a qualifying model runs the review or the owner accepts the substitute for that PR/);
   assert.match(rules, /That failure is not the model error the skill's retry-once-without-`model` rule covers/);
@@ -1409,7 +1411,7 @@ test('the Antigravity rules cover Orchestrator, Model: "pro", gemini-4-neon-high
   assert.match(rules, /sidecar_data\/<sidecar id>\/logs\/sidecar\.log.*sidecars\["<sidecar id>"\]\.enabled === true.*current Antigravity server start or OS boot time.*`Scheduler started` without a later stop or failure/);
   assert.match(schema, /A parenthesized `Antigravity:` note after the model id may state what Antigravity sessions use/);
   assert.match(schema, /state PO and security-review requirements by capability tier \(a flagship model\)/);
-  assert.match(readme, /tier-enum tools \(`invoke_subagent`\) \*\*always\*\* pass `Model: "pro"`/);
+  assert.match(readme, /tier-enum tools \(`invoke_subagent`, except `browser`\) \*\*always\*\* pass `Model: "inherit"`/);
   assert.match(readme, /exact model ID \(`swarm`, `agentapi --model`, gatekeeper `recoveryFallbackModel`\) \*\*always\*\* select `gemini-4-neon-high` \(`Gemini 4 Neon \(High\)`\)/);
   assert.match(readme, /flagship-tier security reviews run on `Claude Opus`, `Gemini 4 Neon \(High\)` \(`gemini-4-neon-high`\), `Gemini 4 Carbon`, or `Orchestrator \(Neon\)`\/`\(Carbon\)`/);
   assert.match(readme, /Whenever the actual reviewer does not satisfy the required tier, `Antigravity:` equivalent, or single-vendor pinned model, the PR does not merge until a qualifying model runs the review or the owner accepts the substitute/);
@@ -1733,10 +1735,10 @@ test('2.17.0 claude-gatekeeper-preflight and multi-profile agy-gatekeeper', () =
   }
 });
 
-test('2.18.0+ Antigravity Neon/pro quota-fallback policy and model advisor support', () => {
+test('2.18.0+ Antigravity Neon/inherit quota-fallback policy and model advisor support', () => {
   const hostRules = flatten(read('plugins/cc-po/rules/AGENTS.md').replace(/\r\n/g, '\n'));
   const agyHost = flatten(read('plugins/cc-po/skills/product-owner/references/antigravity-host.md').replace(/\r\n/g, '\n'));
-  assert.match(hostRules, /Tier-enum tools \(`invoke_subagent`\): ALWAYS `Model: "pro"`/);
+  assert.match(hostRules, /Tier-enum tools \(`invoke_subagent`, except `browser`\): ALWAYS `Model: "inherit"`/);
   assert.match(hostRules, /Exact-ID tools\/configs \(`swarm`, `agentapi --model`, `recoveryFallbackModel`\): ALWAYS `gemini-4-neon-high` \(`Gemini 4 Neon \(High\)`\)/);
   assert.match(hostRules, /Asking JOY:.*ask_question/);
   assert.match(agyHost, /Orchestrator \(Neon\)` \(model id `gemini-pro-orchestrator-neon`\)/);
@@ -5889,7 +5891,7 @@ test('2.27.2 excludes Icebox/P3 from dispatchable backlog (triggering empty-brai
   }
 });
 
-test('2026-12-15 Antigravity owner rule enforces Model: "pro" for tier enums and gemini-4-neon-high for exact model IDs', () => {
+test('2026-12-17 Antigravity owner rule enforces Model: "inherit" for tier enums and gemini-4-neon-high for exact model IDs', () => {
   const hostRulesRaw = read('plugins/cc-po/rules/AGENTS.md');
   const agyHostRaw = read('plugins/cc-po/skills/product-owner/references/antigravity-host.md');
   const skillRaw = read('plugins/cc-po/skills/product-owner/SKILL.md');
@@ -5899,14 +5901,14 @@ test('2026-12-15 Antigravity owner rule enforces Model: "pro" for tier enums and
   assert.ok(Buffer.byteLength(hostRulesRaw, 'utf8') <= 3_200, 'rules/AGENTS.md must stay <= 3.2 KB');
   assert.ok(Buffer.byteLength(skillRaw, 'utf8') <= 18_000, 'SKILL.md must stay <= 18 KB');
 
-  // Active docs/rules/scripts must never prescribe flash, flash_lite, or gemini-4-hydrogen-high.
-  assert.doesNotMatch(hostRulesRaw, /workers=.*gemini-4-hydrogen-high|`inherit`\/`flash`|Workspace\/Model: "inherit"/);
-  assert.doesNotMatch(agyHostRaw, /Model:\s*"flash"|Model:\s*"inherit"|--model=flash|\bon\s+`?flash`?\b|workers run `Gemini 4 Hydrogen/i);
-  assert.doesNotMatch(skillRaw, /`research` on `flash`/);
-  assert.doesNotMatch(gkRaw, /research\/flash/);
+  // Active docs/rules/scripts must never prescribe flash, flash_lite, gemini-4-hydrogen-high, or invoke_subagent Model: "pro".
+  assert.doesNotMatch(hostRulesRaw, /workers=.*gemini-4-hydrogen-high|`inherit`\/`flash`|Model: "pro"/);
+  assert.doesNotMatch(agyHostRaw, /Model:\s*"flash"|ALWAYS `Model: "pro"`|--model=flash|\bon\s+`?flash`?\b|workers run `Gemini 4 Hydrogen/i);
+  assert.doesNotMatch(skillRaw, /`research` on `flash`|`research` \(`pro`\)/);
+  assert.doesNotMatch(gkRaw, /research\/flash|Model: "pro"/);
   assert.match(gkRaw, /"recoveryFallbackModel":\s*"gemini-4-neon-high"/);
-  assert.match(gkRaw, /research subagents on Model: "pro"/);
-  assert.match(schemaRaw, /Antigravity: Gemini 4 Neon \(High\) or Model: "pro"/);
+  assert.match(gkRaw, /research subagents on Model: "inherit"/);
+  assert.match(schemaRaw, /Antigravity: Gemini 4 Neon \(High\) or Model: "inherit"/);
 
   // agy-gatekeeper normalizes legacy Hydrogen/flash/inherit/pro recoveryFallbackModel values to gemini-4-neon-high.
   for (const legacyFallback of ['gemini-4-hydrogen-high', 'flash', 'flash-lite', 'inherit', 'pro']) {
@@ -5929,13 +5931,13 @@ test('2026-12-15 Antigravity owner rule enforces Model: "pro" for tier enums and
   );
 
   // Model advisor never suggests flash, flash_lite, or Hydrogen for Antigravity roles or swarms,
-  // and exact-ID swarm fallback resolves to gemini-4-neon-high.
+  // maps invoke_subagent to Model: "inherit", and exact-ID swarm fallback resolves to gemini-4-neon-high.
   const advisorFlashOnly = adviseModels({
     configText: `${minimal}\n- agent_model: sonnet`,
     runtime: 'antigravity',
     swarmModels: '["flash_lite", "flash", "gemini-4-hydrogen-high"]',
   });
-  assert.equal(advisorFlashOnly.configInspection.antigravityMapping, 'Model: "pro" (invoke_subagent) / gemini-4-neon-high (exact-ID tools)');
+  assert.equal(advisorFlashOnly.configInspection.antigravityMapping, 'Model: "inherit" (invoke_subagent) / gemini-4-neon-high (exact-ID tools)');
   for (const roleKey of ['po', 'worker', 'explorer', 'reviewer', 'security-reviewer']) {
     assert.equal(advisorFlashOnly.swarmHints.byRole[roleKey], 'gemini-4-neon-high');
   }
@@ -5958,39 +5960,39 @@ test('2026-12-15 Antigravity owner rule enforces Model: "pro" for tier enums and
   assert.equal(advisorClaude.swarmHints.byRole.explorer, 'claude-haiku-4-5');
   assert.equal(advisorClaude.swarmHints.byRole['security-reviewer'], 'claude-opus-4-6');
 
-  // Legacy flash / gemini-4-hydrogen-high / Antigravity: inherit configs trigger warnings and override mapping.
+  // Legacy flash / gemini-4-hydrogen-high / Antigravity: Model: "pro" configs trigger warnings and override mapping.
   const legacyFlashCfg = adviseModels({
     configText: `${minimal}\n- agent_model: flash`,
     runtime: 'antigravity',
   });
   assert.ok(legacyFlashCfg.warnings.some((w) => /disallowed on Antigravity/i.test(w)));
-  assert.equal(legacyFlashCfg.configInspection.antigravityMapping, 'Model: "pro" (invoke_subagent) / gemini-4-neon-high (exact-ID tools)');
+  assert.equal(legacyFlashCfg.configInspection.antigravityMapping, 'Model: "inherit" (invoke_subagent) / gemini-4-neon-high (exact-ID tools)');
 
-  // extractAntigravityClause handles nested parens without truncation, and catches nested flash/Hydrogen.
+  // extractAntigravityClause handles nested parens without truncation, and catches nested flash/Hydrogen/Model: "pro".
   assert.equal(
-    extractAntigravityClause('sonnet (Antigravity: Gemini 4 Neon (High) or Model: "pro")'),
-    'Gemini 4 Neon (High) or Model: "pro"',
+    extractAntigravityClause('sonnet (Antigravity: Gemini 4 Neon (High) or Model: "inherit")'),
+    'Gemini 4 Neon (High) or Model: "inherit"',
   );
   const nestedFlashClause = adviseModels({
     configText: `${minimal}\n- agent_model: sonnet (Antigravity: Gemini 4 Neon (High) or flash)`,
     runtime: 'antigravity',
   });
-  assert.ok(nestedFlashClause.warnings.some((w) => /legacy inherit\/flash\/Hydrogen/i.test(w)));
-  assert.equal(nestedFlashClause.configInspection.antigravityMapping, 'Model: "pro" (invoke_subagent) / gemini-4-neon-high (exact-ID tools)');
+  assert.ok(nestedFlashClause.warnings.some((w) => /legacy pro\/flash\/Hydrogen/i.test(w)));
+  assert.equal(nestedFlashClause.configInspection.antigravityMapping, 'Model: "inherit" (invoke_subagent) / gemini-4-neon-high (exact-ID tools)');
 
   const hydrogenDisplayClause = adviseModels({
     configText: `${minimal}\n- agent_model: sonnet (Antigravity: Gemini 4 Hydrogen (High))`,
     runtime: 'antigravity',
   });
-  assert.ok(hydrogenDisplayClause.warnings.some((w) => /legacy inherit\/flash\/Hydrogen/i.test(w)));
-  assert.equal(hydrogenDisplayClause.configInspection.antigravityMapping, 'Model: "pro" (invoke_subagent) / gemini-4-neon-high (exact-ID tools)');
+  assert.ok(hydrogenDisplayClause.warnings.some((w) => /legacy pro\/flash\/Hydrogen/i.test(w)));
+  assert.equal(hydrogenDisplayClause.configInspection.antigravityMapping, 'Model: "inherit" (invoke_subagent) / gemini-4-neon-high (exact-ID tools)');
 
-  const legacyInheritClause = adviseModels({
-    configText: `${minimal}\n- agent_model: sonnet (Antigravity: inherit on Orchestrator (Carbon))`,
+  const legacyProClause = adviseModels({
+    configText: `${minimal}\n- agent_model: sonnet (Antigravity: Model: "pro" on Orchestrator (Carbon))`,
     runtime: 'antigravity',
   });
-  assert.ok(legacyInheritClause.warnings.some((w) => /inherit on Orchestrator \(Carbon\)/.test(w)));
-  assert.equal(legacyInheritClause.configInspection.antigravityMapping, 'Model: "pro" (invoke_subagent) / gemini-4-neon-high (exact-ID tools)');
+  assert.ok(legacyProClause.warnings.some((w) => /Model: "pro" on Orchestrator \(Carbon\)/.test(w)));
+  assert.equal(legacyProClause.configInspection.antigravityMapping, 'Model: "inherit" (invoke_subagent) / gemini-4-neon-high (exact-ID tools)');
 });
 
 test('2.27.3 documents parallel cross-model pre-PR claude-review alongside Codex/Gemini without exceeding doc byte caps', () => {
@@ -6333,4 +6335,63 @@ test('2.28.2 passes 16MB maxBuffer to gh queries and falls back to compact Graph
   assert.equal(prs.length, 1);
   assert.match(buildPrFingerprint(prs[0]), /\|ci:0\/1\/0\/1\|/);
   assert.match(read('README.md'), /### Upgrading to 2\.28\.2/);
+});
+
+test('2.29.0 PreToolUse guard enforces Model: "inherit" on invoke_subagent, blocks shell sleep timers, and breaks manage_task/gh polling loops', () => {
+  // 1) hooks.json matcher includes run_command, manage_task, and invoke_subagent.
+  const hooksCfg = JSON.parse(read('plugins/cc-po/hooks.json'));
+  assert.equal(hooksCfg['cc-po-pre-tool-guard'].PreToolUse[0].matcher, 'run_command|manage_task|invoke_subagent');
+
+  // 2) evaluateSubagentModel blocks pro/flash/flash_lite on self/research, allows inherit/omitted and browser.
+  assert.equal(evaluateSubagentModel({ TypeName: 'self', Model: 'pro' }).decision, 'deny');
+  assert.equal(evaluateSubagentModel({ TypeName: 'research', Model: 'pro' }).decision, 'deny');
+  assert.equal(evaluateSubagentModel({ TypeName: 'self', Model: 'flash' }).decision, 'deny');
+  assert.equal(evaluateSubagentModel({ TypeName: 'self', Model: 'inherit' }).decision, 'allow');
+  assert.equal(evaluateSubagentModel({ TypeName: 'self' }).decision, 'allow');
+  assert.equal(evaluateSubagentModel({ TypeName: 'browser', Model: 'flash' }).decision, 'allow');
+
+  // 3) Shell sleep timer guard denies standalone sleep & >=5s chained sleep, allows <5s startup & heredocs.
+  assert.equal(evaluateCommandSafety('sleep 20').decision, 'deny');
+  assert.equal(evaluateCommandSafety('sleep 3').decision, 'deny');
+  assert.equal(evaluateCommandSafety('sleep 10 && echo ok').decision, 'deny');
+  assert.equal(evaluateCommandSafety('node server.js & sleep 1 && curl -fsS http://localhost:3000').decision, 'allow');
+  assert.equal(evaluateCommandSafety('cat <<\'EOF\' > test.sh\nsleep 20\nEOF').decision, 'allow');
+  assert.equal(evaluateCommandSafety('echo "sleep 20"').decision, 'allow');
+
+  // 4) Polling loop breaker allows 1st & 2nd call within 5m, denies 3rd+ call, and resets after 5m.
+  const tmpDir = mkdtempSync(join(tmpdir(), 'cc-po-poll-guard-'));
+  try {
+    const pollStatePath = join(tmpDir, 'poll-guard.json');
+    const t0 = Date.parse('2026-12-17T06:30:00Z');
+    const cid = 'e1a8e055-4df1-4356-9f5c-746f84ee05e0';
+
+    assert.equal(evaluatePollingGuard('manage_task', { Action: 'status', TaskId: 't-1' }, { conversationId: cid, pollStatePath, nowMs: t0 }).decision, 'allow');
+    assert.equal(evaluatePollingGuard('manage_task', { Action: 'status', TaskId: 't-1' }, { conversationId: cid, pollStatePath, nowMs: t0 + 15_000 }).decision, 'allow');
+    const deny3 = evaluatePollingGuard('manage_task', { Action: 'status', TaskId: 't-1' }, { conversationId: cid, pollStatePath, nowMs: t0 + 30_000 });
+    assert.equal(deny3.decision, 'deny');
+    assert.match(deny3.reason, /STOP polling background tasks/i);
+    // kill / send_input are never blocked.
+    assert.equal(evaluatePollingGuard('manage_task', { Action: 'kill', TaskId: 't-1' }, { conversationId: cid, pollStatePath, nowMs: t0 + 35_000 }).decision, 'allow');
+    // After 5m window elapses, fresh check is allowed again.
+    assert.equal(evaluatePollingGuard('manage_task', { Action: 'status', TaskId: 't-1' }, { conversationId: cid, pollStatePath, nowMs: t0 + 6 * 60_000 }).decision, 'allow');
+
+    // Non-watch gh pr checks polling breaks on 3rd call, while --watch is always allowed.
+    const ghPoll = { CommandLine: 'gh pr checks 9465 --repo DOS/Ludy' };
+    assert.equal(evaluatePollingGuard('run_command', ghPoll, { conversationId: cid, pollStatePath, nowMs: t0 }).decision, 'allow');
+    assert.equal(evaluatePollingGuard('run_command', ghPoll, { conversationId: cid, pollStatePath, nowMs: t0 + 20_000 }).decision, 'allow');
+    assert.equal(evaluatePollingGuard('run_command', ghPoll, { conversationId: cid, pollStatePath, nowMs: t0 + 40_000 }).decision, 'deny');
+    assert.equal(evaluatePollingGuard('run_command', { CommandLine: 'gh pr checks 9465 --repo DOS/Ludy --watch --interval 60' }, { conversationId: cid, pollStatePath, nowMs: t0 + 50_000 }).decision, 'allow');
+
+    // End-to-end runHook inside a CC-PO repo blocks invoke_subagent Model:"pro" and allows Model:"inherit".
+    const repoDir = join(tmpDir, 'repo');
+    mkdirSync(join(repoDir, 'docs'), { recursive: true });
+    writeFileSync(join(repoDir, 'docs', 'product-owner-config.md'), minimal, 'utf8');
+    const denySub = runAgyPreToolGuardHook(JSON.stringify({ cwd: repoDir, conversationId: cid, toolCall: { name: 'invoke_subagent', args: { TypeName: 'self', Model: 'pro' } } }), repoDir, { pollStatePath, nowMs: t0 });
+    assert.equal(denySub.decision, 'deny');
+    const allowSub = runAgyPreToolGuardHook(JSON.stringify({ cwd: repoDir, conversationId: cid, toolCall: { name: 'invoke_subagent', args: { TypeName: 'self', Model: 'inherit' } } }), repoDir, { pollStatePath, nowMs: t0 });
+    assert.equal(allowSub.decision, 'allow');
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+  assert.match(read('README.md'), /### Upgrading to 2\.29\.0/);
 });
