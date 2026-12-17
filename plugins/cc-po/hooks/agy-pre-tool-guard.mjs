@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Antigravity PreToolUse 0-token safety guard for run_command inside CC-PO repos.
+// Antigravity PreToolUse 0-token safety & anti-waste guard for run_command, manage_task, and invoke_subagent inside CC-PO repos.
 // Enforces high-value, low-false-positive zero-token invariants:
 //   1. `gh pr merge` must include `--match-head-commit` (prevents racing unreviewed head SHAs).
 //   2. `go test` must not combine `-race` with `-count` > 1 locally (prevents local CPU/RAM saturation).
@@ -8,9 +8,14 @@
 //   4. (Antigravity only) `gh`, `agentapi`, `git fetch`, `git push`, and `git ls-remote` must not be
 //      chained with other substantive commands using `&&`, `;`, `||`, or newlines (allows single
 //      `cd <dir> && <cmd>`, pipes `|`, `|| true`, loops, and scripts).
+//   5. (v2.29.0) `invoke_subagent` (except TypeName: "browser") must use `Model: "inherit"` (or omit Model)
+//      so subagents inherit the PO's Gemini 4 Neon model instead of switching to gemini-3.1-pro-low / argon / flash.
+//   6. (v2.29.0) Blocks shell `sleep` busy-wait timers and 3rd+ consecutive `manage_task(status|list)` /
+//      non-`--watch` `gh pr checks|run view|run list` polling calls within 5 minutes.
 // Strictly fail-open: always returns {"decision":"allow"} outside CC-PO repos or on any error.
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { isAbsolute, resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findPoConfig } from './session-start-po.mjs';
 
@@ -25,7 +30,12 @@ const GUARDED_SINGLE_CMD_RE = /^(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)?(?:gh|age
 const SCRIPT_OR_LOOP_PREFIX_RE = /^(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)?(?:for|while|until|if|case|function|python3?|node|ruby|perl|awk|jq|sh|bash|zsh)\b/i;
 const CD_ONLY_RE = /^cd(?:\s+|$)/;
 const BENIGN_OR_FALLBACK_RE = /^(?:true|:|(?:echo|printf)\b.*)$/;
+const SLEEP_CMD_RE = /^(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)?sleep\s+(\d+(?:\.\d+)?)([smhd]?)(?:\s|$)/i;
+const GH_NON_WATCH_POLL_RE = /^(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)?gh\s+(?:pr\s+checks|run\s+(?:view|list))\b/i;
 const MAX_BODY_FILE_BYTES = 262_144;
+const POLL_WINDOW_MS = 5 * 60_000;
+const POLL_PRUNE_MS = 30 * 60_000;
+const POLL_MAX_CALLS_IN_WINDOW = 2;
 
 function resolveRepoConfig(payload, fallbackCwd) {
   const candidates = [];
@@ -350,6 +360,102 @@ function splitUnquotedPipes(text) {
   return parts;
 }
 
+function parseSleepSeconds(match) {
+  if (!match) return 0;
+  const val = Number.parseFloat(match[1]);
+  if (!Number.isFinite(val)) return 0;
+  const unit = String(match[2] || 's').toLowerCase();
+  if (unit === 'm') return val * 60;
+  if (unit === 'h') return val * 3600;
+  if (unit === 'd') return val * 86400;
+  return val;
+}
+
+export function evaluateSubagentModel(toolArgs) {
+  if (!toolArgs || typeof toolArgs !== 'object') return { decision: 'allow' };
+  const typeName = String(toolArgs.TypeName ?? toolArgs.typeName ?? '').trim().toLowerCase();
+  if (typeName === 'browser') return { decision: 'allow' };
+  const model = String(toolArgs.Model ?? toolArgs.model ?? '').trim().toLowerCase();
+  if (!model || model === 'inherit') return { decision: 'allow' };
+  return {
+    decision: 'deny',
+    reason: `CC-PO guard (v2.29.0): invoke_subagent must use \`Model: "inherit"\` (or omit \`Model\`), never \`"${model}"\` — on Antigravity GCP/Vertex profiles, \`"pro"\` silently switches away from Gemini 4 Neon to \`gemini-3.1-pro-low\` (2.66x >200K cache cost + polling loops) or \`argon/carbon\`. Retry invoke_subagent with \`Model: "inherit"\`.`,
+  };
+}
+
+function defaultPollStatePath() {
+  return join(homedir(), '.claude', 'po-state', 'agy-poll-guard.json');
+}
+
+function readPollState(statePath) {
+  try {
+    if (!existsSync(statePath)) return { entries: {} };
+    const parsed = JSON.parse(readFileSync(statePath, 'utf8'));
+    if (parsed && typeof parsed.entries === 'object' && parsed.entries) return parsed;
+  } catch {
+    // fail-open on corrupt state
+  }
+  return { entries: {} };
+}
+
+function writePollStateAtomic(statePath, data) {
+  try {
+    mkdirSync(dirname(statePath), { recursive: true });
+    const tmp = `${statePath}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(data)}\n`, 'utf8');
+    renameSync(tmp, statePath);
+  } catch {
+    // best-effort; never fail hook on disk I/O
+  }
+}
+
+export function evaluatePollingGuard(toolName, toolArgs, options = {}) {
+  const conversationId = String(options.conversationId ?? '').trim().toLowerCase();
+  if (!conversationId) return { decision: 'allow' };
+
+  const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  const statePath = options.pollStatePath || defaultPollStatePath();
+  let pollKey = '';
+  let denyReason = '';
+
+  if (toolName === 'manage_task') {
+    const action = String(toolArgs?.Action ?? toolArgs?.action ?? '').trim().toLowerCase();
+    if (action !== 'status' && action !== 'list') return { decision: 'allow' };
+    const taskId = String(toolArgs?.TaskId ?? toolArgs?.taskId ?? 'all').trim();
+    pollKey = `${conversationId}|manage_task|${action}|${taskId}`;
+    denyReason = 'CC-PO guard (v2.29.0): repeated `manage_task(status/list)` polling detected (3+ calls within 5 min). STOP polling background tasks — end your turn now and wait for the automatic reactive wakeup notification.';
+  } else if (toolName === 'run_command') {
+    const rawCmd = String(toolArgs?.CommandLine ?? toolArgs?.command ?? '').trim();
+    if (!rawCmd || /(?:^|\s)--watch(?:\s|$)/.test(rawCmd)) return { decision: 'allow' };
+    const segs = splitTopLevelShellCommands(rawCmd).filter((s) => !CD_ONLY_RE.test(s.text));
+    if (segs.length !== 1 || !GH_NON_WATCH_POLL_RE.test(segs[0].text)) return { decision: 'allow' };
+    const norm = segs[0].text.replace(/\s+/g, ' ').slice(0, 96);
+    pollKey = `${conversationId}|gh_poll|${norm}`;
+    denyReason = 'CC-PO guard (v2.29.0): repeated non-`--watch` CI polling (`gh pr checks` / `gh run view|list`) detected (3+ calls within 5 min). Run `gh pr checks <n> --watch --interval 60` once in background (`WaitMsBeforeAsync: 500`) or end your turn and wait for reactive wakeup.';
+  } else {
+    return { decision: 'allow' };
+  }
+
+  const state = readPollState(statePath);
+  const nextEntries = {};
+  for (const [k, list] of Object.entries(state.entries || {})) {
+    if (!Array.isArray(list)) continue;
+    const recent = list.filter((ts) => typeof ts === 'number' && (nowMs - ts) >= 0 && (nowMs - ts) < POLL_PRUNE_MS);
+    if (recent.length > 0) nextEntries[k] = recent;
+  }
+
+  const priorInWindow = (nextEntries[pollKey] || []).filter((ts) => (nowMs - ts) < POLL_WINDOW_MS);
+  if (priorInWindow.length >= POLL_MAX_CALLS_IN_WINDOW) {
+    nextEntries[pollKey] = [...priorInWindow.slice(-6), nowMs];
+    writePollStateAtomic(statePath, { entries: nextEntries });
+    return { decision: 'deny', reason: denyReason };
+  }
+
+  nextEntries[pollKey] = [...priorInWindow, nowMs];
+  writePollStateAtomic(statePath, { entries: nextEntries });
+  return { decision: 'allow' };
+}
+
 export function evaluateCommandSafety(commandLine, options = {}) {
   if (typeof commandLine !== 'string' || !commandLine.trim()) return { decision: 'allow' };
   const enforceSingleCommands = options?.enforceSingleCommands !== false;
@@ -390,13 +496,25 @@ export function evaluateCommandSafety(commandLine, options = {}) {
           reason: 'CC-PO guard: do not run `go test -race` with `-count > 1` locally on the shared workstation. Run narrow tests (`GOMAXPROCS=2 go test -p 2 -count=1 ./<pkg> -run <Regex>`) locally and let CI run `-race` / repeat loops.',
         };
       }
+
+      const sleepMatch = seg.match(SLEEP_CMD_RE);
+      if (sleepMatch) {
+        const secs = parseSleepSeconds(sleepMatch);
+        const nonCdCount = topSegments.filter((s) => !CD_ONLY_RE.test(s.text)).length;
+        if (nonCdCount <= 1 || secs >= 5) {
+          return {
+            decision: 'deny',
+            reason: 'CC-PO guard (v2.29.0): never use shell `sleep` as a polling/wait timer (burns context turns and GCP credits). Use `schedule` for timers, `gh pr checks <n> --watch --interval 60` in background (`WaitMsBeforeAsync: 500`), or end your turn and wait for automatic reactive wakeup.',
+          };
+        }
+      }
     }
   }
 
   return { decision: 'allow' };
 }
 
-export function runHook(rawStdin, fallbackCwd = process.cwd()) {
+export function runHook(rawStdin, fallbackCwd = process.cwd(), options = {}) {
   let payload = {};
   try {
     payload = rawStdin && rawStdin.trim() ? JSON.parse(rawStdin) : {};
@@ -406,18 +524,47 @@ export function runHook(rawStdin, fallbackCwd = process.cwd()) {
   if (!payload || typeof payload !== 'object') return { decision: 'allow' };
 
   const toolName = String(payload?.toolCall?.name ?? payload?.tool_name ?? '');
-  if (toolName && toolName !== 'run_command') return { decision: 'allow' };
+  if (toolName && toolName !== 'run_command' && toolName !== 'manage_task' && toolName !== 'invoke_subagent') {
+    return { decision: 'allow' };
+  }
 
   const found = resolveRepoConfig(payload, fallbackCwd);
   if (!found) return { decision: 'allow' };
 
-  const cmd = payload?.toolCall?.args?.CommandLine ?? payload?.tool_input?.command ?? '';
+  const toolArgs = payload?.toolCall?.args ?? payload?.tool_input ?? {};
+  const conversationId = String(
+    payload?.conversationId
+    ?? payload?.session_id
+    ?? process.env.ANTIGRAVITY_CONVERSATION_ID
+    ?? '',
+  ).trim();
+
+  if (toolName === 'invoke_subagent') {
+    return evaluateSubagentModel(toolArgs);
+  }
+
+  if (toolName === 'manage_task') {
+    return evaluatePollingGuard('manage_task', toolArgs, {
+      conversationId,
+      pollStatePath: options.pollStatePath,
+      nowMs: options.nowMs,
+    });
+  }
+
+  const cmd = toolArgs?.CommandLine ?? toolArgs?.command ?? '';
   const effectiveCwd = (typeof payload?.cwd === 'string' && payload.cwd.trim()) ? payload.cwd.trim() : fallbackCwd;
   const branchConfig = parseBranchConfig(found.configPath);
-  return evaluateCommandSafety(cmd, {
+  const safety = evaluateCommandSafety(cmd, {
     enforceSingleCommands: true,
     branchConfig,
     cwd: effectiveCwd,
+  });
+  if (safety.decision === 'deny') return safety;
+
+  return evaluatePollingGuard('run_command', toolArgs, {
+    conversationId,
+    pollStatePath: options.pollStatePath,
+    nowMs: options.nowMs,
   });
 }
 

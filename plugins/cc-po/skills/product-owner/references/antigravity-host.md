@@ -7,15 +7,18 @@ GitHub protocol.
 ## Two-phase planning/execution & fan-out orchestration
 
 - **Phase 1 (Read-only planning & independent reviews):** Use `invoke_subagent`
-  with `TypeName: "research"` and **ALWAYS `Model: "pro"`** (never `flash`,
-  `flash_lite`, or Hydrogen — even for routine read-only scouts) for triage
+  with `TypeName: "research"` and **ALWAYS `Model: "inherit"`** (never `pro`,
+  `flash`, `flash_lite`, or Hydrogen — `inherit` keeps the PO's exact
+  `Gemini 4 Neon` model and prevents silent switching to `gemini-3.1-pro-low`
+  or `argon/carbon`) for triage
   lookups, sprint audits, and independent fresh-context PR/security reviews so
   write and shell tools are omitted.
 - **Phase 2 (Execution workers):** Map `start_session` to `invoke_subagent`
   with `TypeName: "self"`, `Role: "#<n> <short title>"`, `Prompt: "<brief>"`,
-  `Workspace: "inherit"`, and **ALWAYS `Model: "pro"`** (never `flash`,
-  `flash_lite`, or Hydrogen; `invoke_subagent` only offers tier enums and
-  cannot pick an exact model ID — see "Models and Orchestrator" below). Include
+  `Workspace: "inherit"`, and **ALWAYS `Model: "inherit"`** (never `pro`,
+  `flash`, `flash_lite`, or Hydrogen; `invoke_subagent` only offers tier enums
+  and `inherit` preserves the PO's `Gemini 4 Neon (High/Medium)` model — see
+  "Models and Orchestrator" below). Include
   the PO's own `conversationId` in the brief so the sub-session can reply with
   `send_message`, and require the subagent to create its own isolated git
   worktree from `origin/<integration_branch>` before any edit and remove it
@@ -42,28 +45,34 @@ GitHub protocol.
 
 Which model a sub-session gets, Orchestrator included: "Models and Orchestrator" below.
 
-- **Who picks the model (JOY 2026-12-15 rule).** The owner picks a top-level
-  conversation's model in the app's model picker, and a running conversation
-  keeps it; no config value can change it. Model selection follows two strict
-  rules based on what each tool or config accepts:
+- **Who picks the model (JOY 2026-12-17 rule, superseding 2026-12-15 `pro`).** The owner picks a top-level
+  conversation's model in the app's model picker (`Gemini 4 Neon (High)` or
+  `(Medium)`), and a running conversation keeps it; no config value can change
+  it. Model selection follows two strict rules based on what each tool or config
+  accepts:
   1. **Tier-enum tools (`invoke_subagent`):** When a tool only offers tier
      enums (`inherit`, `flash_lite`, `flash`, `pro`) and cannot pick an exact
-     model ID, **ALWAYS pass `Model: "pro"`** for both `TypeName: "self"`
-     workers and `TypeName: "research"` scouts/audits/reviews — **NEVER pass
-     `flash` or `flash_lite` / Hydrogen**, and do not pass `inherit` or
-     honor legacy `flash`/`flash_lite` `Model exception` overrides.
+     model ID, **ALWAYS pass `Model: "inherit"`** (or omit `Model`) for both
+     `TypeName: "self"` workers and `TypeName: "research"` scouts/audits/reviews
+     — **NEVER pass `pro`, `flash`, or `flash_lite` / Hydrogen** (except
+     `TypeName: "browser"`). On GCP/Vertex Antigravity profiles, `Model: "pro"`
+     silently switches away from Gemini 4 Neon to `gemini-3.1-pro-low` (2.66x
+     higher `>200K` cache-read cost + busy-wait polling loops) or
+     `gemini-4-argon-high` (Carbon pricing, +33%). Enforced at zero tokens by
+     `hooks/agy-pre-tool-guard.mjs`.
   2. **Exact-model-ID tools and configs (`swarm`, `agentapi --model`,
      gatekeeper `recoveryFallbackModel` / `fallbackModel`):** Whenever a tool
      or config accepts an exact model ID, **ALWAYS select
      `gemini-4-neon-high` (`Gemini 4 Neon (High)`)** (never
      `gemini-4-hydrogen-*`).
   When `agent_model` carries an `Antigravity:` clause (such as
-  `sonnet (Antigravity: Gemini 4 Neon (High) or Model: "pro")` or
-  `sonnet (Antigravity: Model: "pro" on Orchestrator (Neon) or Gemini 4 Carbon)`),
+  `sonnet (Antigravity: Gemini 4 Neon (High) or Model: "inherit")` or
+  `sonnet (Antigravity: Model: "inherit" on Orchestrator (Neon) or Gemini 4 Carbon)`),
   Antigravity reads that clause in place of a Claude model id (legacy
-  `Antigravity: inherit ...` clauses in older configs are flagged by
-  `po-model-advisor.mjs` and mapped to `Model: "pro"` / `gemini-4-neon-high`).
-  When the running PO model and `Model: "pro"` / `gemini-4-neon-high` satisfy
+  `Antigravity: Model: "pro"` / `flash` / Hydrogen clauses in older configs are
+  flagged by `po-model-advisor.mjs` and mapped to `Model: "inherit"` /
+  `gemini-4-neon-high`).
+  When the running PO model and `Model: "inherit"` / `gemini-4-neon-high` satisfy
   `agent_model` (or its `Antigravity:` clause), no mismatch is reported. Only
   when neither `agent_model` nor an `Antigravity:` clause matches what
   Antigravity actually runs (or asks for a single-vendor model the PO cannot
@@ -80,31 +89,32 @@ Which model a sub-session gets, Orchestrator included: "Models and Orchestrator"
   `gemini-pro-orchestrator-argon`), and `Orchestrator (Neon)` (model id
   `gemini-pro-orchestrator-neon`) are single picker choices that lead in plan
   mode and may offload routine execution steps to Gemini 4 Hydrogen inside
-  that conversation (prefer `TypeName: "research"`, **ALWAYS `Model: "pro"`**
+  that conversation (prefer `TypeName: "research"`, **ALWAYS `Model: "inherit"`**
   for read-only tasks such as an independent security review or sprint audit so
   no write or shell tools are exposed, noting that an Orchestrator parent
   conversation may still route routine substeps to Hydrogen unless the
   conversation runs directly on `Gemini 4 Neon (High)`, `Gemini 4 Carbon`, or
-  `Claude Opus`). Under JOY's 2026-12-15 rule, whenever a tool or config
+  `Claude Opus`). Under JOY's 2026-12-17 rule, whenever a tool or config
   accepts an exact model ID (`swarm`, `agentapi --model`,
   `recoveryFallbackModel`), **ALWAYS select `gemini-4-neon-high`
   (`Gemini 4 Neon (High)`)** directly rather than Hydrogen or Orchestrator, and
-  for `invoke_subagent` **ALWAYS pass `Model: "pro"`** (never `flash` or
-  `flash_lite` / Hydrogen). An `agent_model` (or `Antigravity:` clause) naming
+  for `invoke_subagent` **ALWAYS pass `Model: "inherit"`** (never `pro`, `flash`,
+  or `flash_lite` / Hydrogen). An `agent_model` (or `Antigravity:` clause) naming
   an Orchestrator or Neon id is met when the owner runs the PO on that choice;
   otherwise it is the mismatch case above. How Orchestrator, Carbon, Argon,
-  Neon, and `pro` rank against each other for the rule that `agent_model` is
+  Neon, and `inherit` rank against each other for the rule that `agent_model` is
   not higher than the PO's model is the owner's decision, recorded in the
   config's note; without one, the PO treats an unlisted difference as a
   mismatch and reports it.
-- **Model exceptions.** Under JOY's 2026-12-15 owner rule, cheaper `flash` /
+- **Model exceptions.** Under JOY's 2026-12-17 owner rule, `pro` / `flash` /
   `flash_lite` / Hydrogen overrides are **disallowed** on Antigravity even for
   read-only lookups and searches: `invoke_subagent` ALWAYS receives
-  `Model: "pro"`, and exact-ID tools ALWAYS receive `gemini-4-neon-high`. A
+  `Model: "inherit"` (preserving the PO's `Gemini 4 Neon`), and exact-ID tools
+  ALWAYS receive `gemini-4-neon-high`. A
   subagent cannot be moved to another model mid-run, so when a running subagent
   must be replaced, the PO ends it (`manage_subagents`, `Action: "kill"`),
   posts `model-exception: ended` if an exception was recorded, and starts a new
-  sub-session on `Model: "pro"` (or `gemini-4-neon-high` in exact-ID tools) from
+  sub-session on `Model: "inherit"` (or `gemini-4-neon-high` in exact-ID tools) from
   the last checkpoint.
 - **Flagship tier and named-model work.** Repositories shared across Claude
   Code and Antigravity should state PO and security-review capability by tier
@@ -115,7 +125,7 @@ Which model a sub-session gets, Orchestrator included: "Models and Orchestrator"
   / `gemini-4-neon-xhigh`), and `Gemini 4 Carbon` satisfy that tier with zero
   delegation to a smaller model, and `Orchestrator (Carbon)` /
   `Orchestrator (Neon)` (via a fresh-context `TypeName: "research"`,
-  `Model: "pro"` subagent) satisfy it too unless the repository's rules forbid
+  `Model: "inherit"` subagent) satisfy it too unless the repository's rules forbid
   routing substeps to Hydrogen on that gate; when satisfied, a PO on Neon,
   Carbon, or Orchestrator runs its own independent review and does not wait on
   Claude Opus. Whenever the reviewer's actual model (or review subagent, for
@@ -139,7 +149,7 @@ Which model a sub-session gets, Orchestrator included: "Models and Orchestrator"
   `recoveryFallbackModel` / `fallbackModel`, `swarm(action="model")`, or
   `agentapi --model`), **ALWAYS select `gemini-4-neon-high`
   (`Gemini 4 Neon (High)`)** for POs and workers alike (never
-  `gemini-4-hydrogen-high` / Hydrogen), and ALWAYS pass `Model: "pro"` for
+  `gemini-4-hydrogen-high` / Hydrogen), and ALWAYS pass `Model: "inherit"` for
   `invoke_subagent`; the PO switches cleanly via `swarm(action="model")`
   without asking again and records the switch in its check-in.
 - **Effort skip.** Antigravity has no session effort API. Skip session effort
@@ -164,17 +174,17 @@ Which model a sub-session gets, Orchestrator included: "Models and Orchestrator"
   another in sequence — so the PO or worker receives every model family's
   verdict together and decides in one consolidated pass:
   - **Normal/`standard` PRs:** launch `claude-review --base <branch>` (`sonnet`,
-    ~24s) in parallel with fresh-context `research` review (`Model: "pro"`). Skip
+    ~24s) in parallel with fresh-context `research` review (`Model: "inherit"`). Skip
     `codex review`.
   - **Normal high-risk/`critical` PRs:** launch all three in parallel on the same
     committed diff — `claude-review --critical --base <branch>` (`opus`, ~46s),
     `codex review -c model_reasoning_effort=high --base <branch>` (`gpt-6.3-astra`),
-    and fresh-context `research` review (`Model: "pro"`).
+    and fresh-context `research` review (`Model: "inherit"`).
   - **Production promotions & ultra-sensitive changes** (Production `dev -> main`
     promotions, core auth/RLS, billing/money/ledger migrations, security/release
     runbooks): launch `claude-review --critical --base origin/<production_branch>`
     (`opus`), `codex review -c model_reasoning_effort=xhigh --base origin/<production_branch>`
-    (`gpt-6.3-astra`, `D-041`), and fresh-context `research` review (`Model: "pro"`)
+    (`gpt-6.3-astra`, `D-041`), and fresh-context `research` review (`Model: "inherit"`)
     in parallel.
   - Skip `claude-review` on trivial copy/docs-only PRs and post-PR delta fix
     rounds unless high-risk scope changes materially; on exit code `2`
@@ -300,7 +310,7 @@ Because Gemini 4 uses implicit prompt caching (~2–5 min TTL), every cold wake
 pays full input tokens for the PO's live context:
 
 - **Delegate all broad reads:** Offload `gh project item-list`, sprint audits,
-  and log/diff sweeps to `invoke_subagent(TypeName: "research", Model: "pro")`
+  and log/diff sweeps to `invoke_subagent(TypeName: "research", Model: "inherit")`
   or `run_workflow`, returning only a compact JSON summary or digest (`<= 30`
   lines) to the PO chat.
 - **Proactive `/compact` around ~100K–120K tokens:** Rather than letting PO
@@ -366,7 +376,7 @@ When Claude runs as an independent read-only auditor (`auditor-template.md` +
 - **Independent verification before dispatch:** For every open issue labeled
   `source:claude-audit` without an `Agy review:` verdict yet, the Antigravity PO
   independently verifies the cited `file:line@SHA` / SQL / screenshot evidence
-  (delegating read-only checks to `invoke_subagent(TypeName: "research", Model: "pro")` when needed) and posts a
+  (delegating read-only checks to `invoke_subagent(TypeName: "research", Model: "inherit")` when needed) and posts a
   comment starting with:
   `Agy review: ACCEPT | ADJUST | REJECT - <concise evidence-based reason>`
   before dispatching (or closing on `REJECT`).

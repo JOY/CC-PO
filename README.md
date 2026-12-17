@@ -114,16 +114,17 @@ What stays the same and what differs on Antigravity:
   skipped silently without cluttering the digest (local Codex CLI reviews
   receive `-c model_reasoning_effort=xhigh` once pre-PR for high-risk/`critical`
   PRs and promotions per `D-041`, while in-process subagents keep
-  `subagent_effort`). Per JOY's 2026-12-15 rule, tier-enum tools
-  (`invoke_subagent`) **always** pass `Model: "pro"` (for both `TypeName: "self"`
-  and read-only `TypeName: "research"` — never `flash`, `flash_lite`, or
+  `subagent_effort`). Per JOY's 2026-12-17 rule, tier-enum tools
+  (`invoke_subagent`, except `browser`) **always** pass `Model: "inherit"` (for
+  both `TypeName: "self"` and read-only `TypeName: "research"` — preserving the
+  PO's `Gemini 4 Neon` model and never passing `pro`, `flash`, `flash_lite`, or
   Hydrogen), while tools/configs accepting an exact model ID (`swarm`,
   `agentapi --model`, gatekeeper `recoveryFallbackModel`) **always** select
   `gemini-4-neon-high` (`Gemini 4 Neon (High)`). When `agent_model` includes an
   `Antigravity:` note that matches what Antigravity runs, no mismatch is
   reported; flagship-tier security reviews run on `Claude Opus`, `Gemini 4 Neon
   (High)` (`gemini-4-neon-high`), `Gemini 4 Carbon`, or `Orchestrator
-  (Neon)`/`(Carbon)` (`TypeName: "research"`, `Model: "pro"`) when Hydrogen
+  (Neon)`/`(Carbon)` (`TypeName: "research"`, `Model: "inherit"`) when Hydrogen
   substep routing is allowed by the repository ("Models and Orchestrator" in
   `rules/AGENTS.md` / `references/antigravity-host.md`). Under
   `po_wake: gatekeeper` (the default), each repository keeps one shared
@@ -1412,6 +1413,26 @@ Antigravity.
     `ENOBUFS` or truncated JSON.
   - Made `defaultQueryOpenPrs` fall back cleanly to compact GraphQL (and `midFields`)
     even if `gh pr list` returns truncated/unparseable JSON or `res.error`.
+
+### Upgrading to 2.29.0
+
+- **Restore `Model: "inherit"` on Antigravity `invoke_subagent` (stops GCP/Vertex `3.1-pro-low` & `argon/carbon` silent switches):**
+  - Forensic billing analysis revealed that passing `Model: "pro"` to `invoke_subagent`
+    silently switched subagents away from the PO's `Gemini 4 Neon (High/Medium)` to
+    `gemini-3.1-pro-low` on GCP/Vertex profiles (`2.66x` higher `>200K` cache-read
+    pricing + 1,000-turn busy-wait polling loops) and `gemini-4-argon-high` (Carbon
+    pricing, `+33%`). All Antigravity rules, docs, `po-model-advisor.mjs`, and
+    `agy-gatekeeper.mjs` now standardize on **`Model: "inherit"`** for `invoke_subagent`
+    (keeping `gemini-4-neon-high` for exact-ID tools like `swarm` / `agentapi`).
+- **Zero-token PreToolUse anti-waste guards (`hooks.json` & `hooks/agy-pre-tool-guard.mjs`):**
+  - Expanded `cc-po-pre-tool-guard` matcher to `run_command|manage_task|invoke_subagent`:
+    1. Immediately blocks `invoke_subagent` with `Model: "pro"` / `"flash"` / `"flash_lite"`
+       (exempting `TypeName: "browser"`), protecting even long-lived PO sessions without
+       requiring a restart or `/compact`.
+    2. Blocks shell busy-wait `sleep` timers (`sleep 20`, `sleep >= 5s`, or standalone `sleep`)
+       while preserving heredocs and `< 5s` test-startup commands.
+    3. Breaks consecutive polling loops (`3+` calls within 5 minutes) on
+       `manage_task(status|list)` and non-`--watch` `gh pr checks` / `gh run view|list`.
 
 ## License
 

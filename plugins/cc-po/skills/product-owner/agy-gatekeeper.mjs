@@ -536,7 +536,7 @@ function buildWakeMessage({ po, config, evalResult, restartTimes, nowIso, useMul
     if (lastContextTokens >= highContextThreshold) {
       const kTokens = Math.round(lastContextTokens / 1000);
       const kThresh = Math.round(highContextThreshold / 1000);
-      message += ` High-context reminder: this PO session is at ~${kTokens}K tokens (threshold ${kThresh}K). Keep this turn lean (delegate reads to research subagents on Model: "pro"), keep your check-in file <= 6 KB, and remind ${owner} in your next visible update or ask_question popup to run /compact so context stays sharp.`;
+      message += ` High-context reminder: this PO session is at ~${kTokens}K tokens (threshold ${kThresh}K). Keep this turn lean (delegate reads to research subagents on Model: "inherit"), keep your check-in file <= 6 KB, and remind ${owner} in your next visible update or ask_question popup to run /compact so context stays sharp.`;
     }
     if (evalResult.signals?.quotaRecoveryProbe) {
       message += ' Quota recovery probe: verify model quota availability and resume paused subagents if recovered.';

@@ -20,7 +20,7 @@
   "cc-po-pre-tool-guard": {
     "PreToolUse": [
       {
-        "matcher": "run_command",
+        "matcher": "run_command|manage_task|invoke_subagent",
         "hooks": [
           {
             "type": "command",

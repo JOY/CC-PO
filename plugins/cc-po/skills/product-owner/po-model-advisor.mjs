@@ -24,7 +24,7 @@ export const ROLE_DEFAULTS = Object.freeze({
   worker: Object.freeze({
     series: 'sonnet',
     effort: 'high',
-    antigravity: 'Model: "pro" (invoke_subagent) / gemini-4-neon-high (exact-ID tools like swarm)',
+    antigravity: 'Model: "inherit" (invoke_subagent) / gemini-4-neon-high (exact-ID tools like swarm)',
     reason: 'Code, docs, pricing, and config changes keep quality and delivery first',
   }),
   gatekeeper: Object.freeze({
@@ -42,19 +42,19 @@ export const ROLE_DEFAULTS = Object.freeze({
   reviewer: Object.freeze({
     series: 'sonnet',
     effort: 'high',
-    antigravity: 'TypeName: "research", Model: "pro" (exact-ID tools: gemini-4-neon-high)',
+    antigravity: 'TypeName: "research", Model: "inherit" (exact-ID tools: gemini-4-neon-high)',
     reason: 'Independent spec-vs-diff review at high effort',
   }),
   'security-reviewer': Object.freeze({
     series: 'opus',
     effort: 'high',
-    antigravity: 'Claude Opus, Gemini 4 Neon (High) (gemini-4-neon-high) / XHigh, Gemini 4 Carbon, or Model: "pro" research subagent',
+    antigravity: 'Claude Opus, Gemini 4 Neon (High) (gemini-4-neon-high) / XHigh, Gemini 4 Carbon, or Model: "inherit" research subagent',
     reason: 'Auth, billing, RLS, secrets, and Production gates require flagship tier',
   }),
   explorer: Object.freeze({
     series: 'haiku',
     effort: 'low',
-    antigravity: 'Model: "pro" (invoke_subagent) / gemini-4-neon-high (exact-ID tools); never flash/flash_lite',
+    antigravity: 'Model: "inherit" (invoke_subagent) / gemini-4-neon-high (exact-ID tools); never pro/flash/flash_lite',
     reason: 'Fast read-only issue, PR, and codebase scouting',
   }),
 });
@@ -86,8 +86,8 @@ const ANTIGRAVITY_MODELS = new Set([
 const CLAUDE_SERIES_SNAPSHOT_RE = /^claude-(opus|sonnet|haiku|fable)-\d+(?:[.-]\d+)+(?:-\d{8})?(?:\[[a-z0-9]+\])?$/i;
 const CLAUDE_LEGACY_SNAPSHOT_RE = /^claude-\d+(?:[.-]\d+)-(opus|sonnet|haiku)(?:-\d{8})?(?:\[[a-z0-9]+\])?$/i;
 const DATED_SNAPSHOT_RE = /-\d{8}(?:\[[a-z0-9]+\])?$|\b\d{4}-\d{2}-\d{2}$/;
-const DEFAULT_AGY_MAPPING = 'Model: "pro" (invoke_subagent) / gemini-4-neon-high (exact-ID tools)';
-const LEGACY_AGY_DISALLOWED_RE = /(?:^|\b)(?:flash|flash_lite|flash-lite|inherit|hydrogen)\b|gemini[-_\s]*4[-_\s]*hydrogen/i;
+const DEFAULT_AGY_MAPPING = 'Model: "inherit" (invoke_subagent) / gemini-4-neon-high (exact-ID tools)';
+const LEGACY_AGY_DISALLOWED_RE = /(?:^|\b)(?:flash|flash_lite|flash-lite|hydrogen)\b|gemini[-_\s]*4[-_\s]*hydrogen|Model:\s*["'`]?pro["'`]?/i;
 
 function stripQuotes(raw) {
   let s = String(raw ?? '').trim();
@@ -342,13 +342,13 @@ export function adviseModels({
       if (runtime === 'antigravity' && key === 'agent_model') {
         if (info.antigravityClause) {
           if (LEGACY_AGY_DISALLOWED_RE.test(info.antigravityClause)) {
-            warnings.push(`${key}: Antigravity clause '${info.antigravityClause}' references legacy inherit/flash/Hydrogen; per 2026-12-15 owner rule, use ${DEFAULT_AGY_MAPPING}.`);
+            warnings.push(`${key}: Antigravity clause '${info.antigravityClause}' references legacy pro/flash/Hydrogen; per 2026-12-17 owner rule, use ${DEFAULT_AGY_MAPPING}.`);
             configInspection.antigravityMapping = DEFAULT_AGY_MAPPING;
           } else {
             configInspection.antigravityMapping = info.antigravityClause;
           }
         } else if (LEGACY_AGY_DISALLOWED_RE.test(info.head)) {
-          warnings.push(`${key}: '${info.head}' is disallowed on Antigravity (2026-12-15 owner rule); use ${DEFAULT_AGY_MAPPING}.`);
+          warnings.push(`${key}: '${info.head}' is disallowed on Antigravity (2026-12-17 owner rule); use ${DEFAULT_AGY_MAPPING}.`);
           configInspection.antigravityMapping = DEFAULT_AGY_MAPPING;
         } else if (info.kind === 'antigravity-id') {
           configInspection.antigravityMapping = info.head;
@@ -368,7 +368,7 @@ export function adviseModels({
       warnings.push(`model argument: ${modelInspection.reason}`);
     }
     if (runtime === 'antigravity' && LEGACY_AGY_DISALLOWED_RE.test(modelInspection.head)) {
-      warnings.push(`model argument: '${modelInspection.head}' is disallowed on Antigravity (2026-12-15 owner rule); use ${DEFAULT_AGY_MAPPING}.`);
+      warnings.push(`model argument: '${modelInspection.head}' is disallowed on Antigravity (2026-12-17 owner rule); use ${DEFAULT_AGY_MAPPING}.`);
     }
   }
 
