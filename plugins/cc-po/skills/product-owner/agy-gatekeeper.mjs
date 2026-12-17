@@ -870,6 +870,7 @@ export function writeSharedGhCache(cacheDir, key, items, nowMs = Date.now(), { r
 
 const COMPACT_OPEN_PRS_GRAPHQL = 'query($owner:String!,$name:String!){repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:50,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{isDraft number mergeStateStatus reviewDecision headRefOid updatedAt labels(first:20){nodes{name}} comments(last:1){totalCount nodes{createdAt updatedAt author{login}}} commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}';
 const SAFE_BRANCH_RE = /^[A-Za-z0-9._/-]{1,120}$/;
+const GH_MAX_BUFFER_BYTES = 16 * 1024 * 1024;
 
 function mapRollupStateToChecks(rollupState) {
   const s = String(rollupState || '').toUpperCase();
@@ -891,7 +892,7 @@ export function queryCompactOpenPrsGraphql(repo, execSync = spawnSync) {
   const res = execSync(
     'gh',
     ['api', 'graphql', '-F', `owner=${owner}`, '-F', `name=${name}`, '-f', `query=${COMPACT_OPEN_PRS_GRAPHQL}`],
-    { encoding: 'utf8', shell: false, timeout: 25_000 },
+    { encoding: 'utf8', shell: false, timeout: 25_000, maxBuffer: GH_MAX_BUFFER_BYTES },
   );
   if (res.status !== 0) {
     if (GH_RATE_LIMIT_RE.test(res.stderr || '')) {
@@ -936,7 +937,7 @@ export function defaultQueryProductionRefSha(repo, branch = 'main', execSync = s
   const res = execSync(
     'gh',
     ['api', `repos/${repo}/git/ref/heads/${safeBranch}`, '--jq', '.object.sha'],
-    { encoding: 'utf8', shell: false, timeout: 15_000 },
+    { encoding: 'utf8', shell: false, timeout: 15_000, maxBuffer: GH_MAX_BUFFER_BYTES },
   );
   if (res.status !== 0) {
     if (GH_RATE_LIMIT_RE.test(res.stderr || '')) {
@@ -956,28 +957,41 @@ export function defaultQueryOpenPrs(repo, execSync = spawnSync) {
   const runPrList = (limit, fields) => execSync(
     'gh',
     ['pr', 'list', `--repo=${repo}`, '--state', 'open', '--limit', String(limit), '--json', fields],
-    { encoding: 'utf8', shell: false, timeout: 25_000 },
+    { encoding: 'utf8', shell: false, timeout: 25_000, maxBuffer: GH_MAX_BUFFER_BYTES },
   );
+  const parsePrArray = (r) => {
+    if (!r || r.status !== 0 || r.error) return null;
+    try {
+      const parsed = JSON.parse(r.stdout || '[]');
+      return Array.isArray(parsed) ? parsed.filter((pr) => !pr?.isDraft) : null;
+    } catch {
+      return null;
+    }
+  };
 
   let res = runPrList(50, fullFields);
-  if (res.status !== 0 && !GH_RATE_LIMIT_RE.test(res.stderr || '')) {
+  let items = parsePrArray(res);
+  if (items !== null) return items;
+
+  const firstErrText = String(res?.stderr || res?.error?.message || '');
+  if (!GH_RATE_LIMIT_RE.test(firstErrText)) {
     // Tier 2: compact GraphQL rollup fallback preserves statusCheckRollup.state (FAILURE/SUCCESS/PENDING)
-    // and latest comment metadata on large repos where full gh pr list hits HTTP 502/504 timeouts.
-    if (!/unknown json field/i.test(res.stderr || '')) {
+    // and latest comment metadata on large repos where full gh pr list hits HTTP 502/504, ENOBUFS, or truncated JSON.
+    if (!/unknown json field/i.test(firstErrText)) {
       const compactPrs = queryCompactOpenPrsGraphql(repo, execSync);
       if (Array.isArray(compactPrs)) return compactPrs;
     }
     // Tier 3/4: midFields (and baseFields on older gh CLI lacking a field) if GraphQL is unavailable.
     res = runPrList(100, midFields);
-    if (res.status !== 0 && !GH_RATE_LIMIT_RE.test(res.stderr || '') && /unknown json field/i.test(res.stderr || '')) {
+    items = parsePrArray(res);
+    if (items !== null) return items;
+    if (!GH_RATE_LIMIT_RE.test(res?.stderr || '') && /unknown json field/i.test(res?.stderr || '')) {
       res = runPrList(100, baseFields);
+      items = parsePrArray(res);
+      if (items !== null) return items;
     }
   }
-  if (res.status !== 0) {
-    throw new Error((res.stderr || res.error?.message || 'gh pr list failed').trim().split(/\r?\n/)[0]);
-  }
-  const items = JSON.parse(res.stdout || '[]');
-  return Array.isArray(items) ? items.filter((pr) => !pr?.isDraft) : [];
+  throw new Error((res?.stderr || res?.error?.message || 'gh pr list failed').trim().split(/\r?\n/)[0]);
 }
 
 export function defaultQueryOpenIssues(repo, execSync = spawnSync, labels = []) {
@@ -990,7 +1004,7 @@ export function defaultQueryOpenIssues(repo, execSync = spawnSync, labels = []) 
     }
     if (search) args.push('--search', search);
     args.push('--limit', String(limit), '--json', fields);
-    return execSync('gh', args, { encoding: 'utf8', shell: false, timeout: 25_000 });
+    return execSync('gh', args, { encoding: 'utf8', shell: false, timeout: 25_000, maxBuffer: GH_MAX_BUFFER_BYTES });
   };
   const fetchOne = (limitFull, limitFallback, { label = '', extraLabels = [], search = '', includeComments = true } = {}) => {
     const fullFields = includeComments ? 'number,state,labels,updatedAt,comments' : 'number,state,labels,updatedAt';

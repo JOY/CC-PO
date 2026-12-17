@@ -1402,6 +1402,17 @@ Antigravity.
   - POs with open `ready-for-prod` issues and 0 active work also cap their safety
     heartbeat at the active cadence (`awaiting-prod`, default 180m) instead of 720m.
 
+### Upgrading to 2.28.2
+
+- **16 MB `maxBuffer` & parse-safe fallback for `gh` queries (`agy-gatekeeper.mjs`):**
+  - Raised `spawnSync` `maxBuffer` from Node.js's 1 MB default to 16 MB across
+    `defaultQueryOpenPrs`, `queryCompactOpenPrsGraphql`, `defaultQueryOpenIssues`,
+    and `defaultQueryProductionRefSha` so large repos (e.g. `DOS/Ludy`, where 50
+    open PRs with full `statusCheckRollup` + `comments` exceed 1.16 MB) never hit
+    `ENOBUFS` or truncated JSON.
+  - Made `defaultQueryOpenPrs` fall back cleanly to compact GraphQL (and `midFields`)
+    even if `gh pr list` returns truncated/unparseable JSON or `res.error`.
+
 ## License
 
 [MIT](LICENSE)
