@@ -838,9 +838,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.28.1 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.28.1');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.28.1');
+test('the version is 2.28.2 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.28.2');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.28.2');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -6293,4 +6293,44 @@ test('2.28.1 compact GraphQL fallback preserves CI failure/success/pending & com
   assert.equal(awaitingProdRes.signals.safetyHeartbeat.mode, 'awaiting-prod');
   assert.equal(awaitingProdRes.signals.safetyHeartbeat.thresholdMinutes, 180);
   assert.match(read('README.md'), /### Upgrading to 2\.28\.1/);
+});
+
+test('2.28.2 passes 16MB maxBuffer to gh queries and falls back to compact GraphQL on truncated JSON / ENOBUFS', () => {
+  const seenOpts = [];
+  const prs = defaultQueryOpenPrs('DOS/Ludy', (cmd, args, opts) => {
+    seenOpts.push(opts);
+    if (seenOpts.length === 1) {
+      // Simulate truncated JSON stdout (status 0) from large repo exceeding buffer.
+      return { status: 0, stdout: '[{"number":9465,"title":"unterminated', stderr: '' };
+    }
+    return {
+      status: 0,
+      stdout: JSON.stringify({
+        data: {
+          repository: {
+            pullRequests: {
+              nodes: [{
+                isDraft: false,
+                number: 9465,
+                mergeStateStatus: 'BLOCKED',
+                reviewDecision: 'APPROVED',
+                headRefOid: 'deadbeef',
+                updatedAt: '2026-12-17T01:10:00Z',
+                labels: { nodes: [] },
+                comments: { totalCount: 4, nodes: [] },
+                commits: { nodes: [{ commit: { statusCheckRollup: { state: 'FAILURE' } } }] },
+              }],
+            },
+          },
+        },
+      }),
+      stderr: '',
+    };
+  });
+  assert.equal(seenOpts.length, 2);
+  assert.ok(seenOpts[0].maxBuffer >= 16 * 1024 * 1024, 'gh pr list must set maxBuffer >= 16MB');
+  assert.ok(seenOpts[1].maxBuffer >= 16 * 1024 * 1024, 'compact GraphQL must set maxBuffer >= 16MB');
+  assert.equal(prs.length, 1);
+  assert.match(buildPrFingerprint(prs[0]), /\|ci:0\/1\/0\/1\|/);
+  assert.match(read('README.md'), /### Upgrading to 2\.28\.2/);
 });
