@@ -1434,6 +1434,12 @@ Antigravity.
     3. Breaks consecutive polling loops (`3+` calls within 5 minutes) on
        `manage_task(status|list)` and non-`--watch` `gh pr checks` / `gh run view|list`.
 
+### Upgrading to 2.29.1
+
+- **Wake POs when a Production promotion PR auto-closes all `ready-for-prod` issues (`gatekeeper-core.mjs`, `agy-gatekeeper.mjs`):**
+  - Previously, when a Production promotion PR (e.g. `dev -> main` with `Closes #...`) auto-closed all of a PO's `ready-for-prod` issues before the next 10-minute gatekeeper tick, `readyForProdIssueNumbers.length` dropped to `0`, so `prod-release-shipped` did not fire and `agy-gatekeeper.mjs` skipped querying the `main` ref — leaving the PO asleep instead of verifying live Production, posting `done:` comments, and reporting `✅ XONG`.
+  - Gatekeeper state now tracks `lastReadyForProdCount` (falling back to previous `issueFingerprints`), queries `productionBranch` whenever any PO had `lastReadyForProdCount > 0`, and fires `prod-release-shipped` on the transition from `> 0` to `0` while still keeping subsequent `0 -> 0` releases silent.
+
 ## License
 
 [MIT](LICENSE)

@@ -512,8 +512,12 @@ function buildWakeMessage({ po, config, evalResult, restartTimes, nowIso, useMul
       message += ` Untriaged open issues (no line:* label, ${untriagedIssueNumbers.length}): ${formatIssueSample(untriagedIssueNumbers, 5)} — triage and label if within your repo scope.`;
     }
     if (evalResult.signals?.prodReleaseShipped) {
-      const { prevSha, currentSha } = evalResult.signals.prodReleaseShipped;
-      message += ` Production branch advanced (${String(prevSha).slice(0, 7)} -> ${String(currentSha).slice(0, 7)}) while ${readyForProdIssueNumbers.length} ready-for-prod issue(s) are open (${formatIssueSample(readyForProdIssueNumbers, 6)}). Action required: verify if your fixes are now live in Production and close verified issues (with done: comments); if still waiting for a later batch, report briefly.`;
+      const { prevSha, currentSha, prevReadyForProdCount } = evalResult.signals.prodReleaseShipped;
+      if (readyForProdIssueNumbers.length > 0) {
+        message += ` Production branch advanced (${String(prevSha).slice(0, 7)} -> ${String(currentSha).slice(0, 7)}) while ${readyForProdIssueNumbers.length} ready-for-prod issue(s) are open (${formatIssueSample(readyForProdIssueNumbers, 6)}). Action required: verify if your fixes are now live in Production and close verified issues (with done: comments); if still waiting for a later batch, report briefly.`;
+      } else if (Number(prevReadyForProdCount) > 0) {
+        message += ` Production branch advanced (${String(prevSha).slice(0, 7)} -> ${String(currentSha).slice(0, 7)}) and ${prevReadyForProdCount} previously tracked ready-for-prod issue(s) were closed during the release merge. Action required: verify live Production, post done: comments on your closed issues if missing, update your Epic/check-in, and report the live release to ${owner}.`;
+      }
     }
     if (readyForProdIssueNumbers.length > 0 && !evalResult.isPaused) {
       message += ` Ready-for-prod issues awaiting Production release (${readyForProdIssueNumbers.length}): ${formatIssueSample(readyForProdIssueNumbers, 5)} — check if a dev->main promotion batch or Production/pilot tag cut is due; if waiting on ${owner}'s release or next-stage approval and no popup is open, you MUST call ask_question popup with concrete ${language} options (never just write "waiting for your approval" in plain text and end the turn).`;
@@ -1652,8 +1656,9 @@ export function runGatekeeper(configPath, deps = {}) {
       : 'main';
     const hasReadyForProdOpenIssues = Array.isArray(openIssues)
       && openIssues.some((issue) => normalizeLabelNames(issue?.labels).some((l) => /^ready[-_ ]?for[-_ ]?prod$/i.test(l)));
+    const hadPrevReadyForProd = Object.values(prevPoStates).some((ps) => Number(ps?.lastReadyForProdCount) > 0);
     const shouldQueryProdRef = Boolean(deps.queryProductionRefSha)
-      || (!deps.queryOpenPrs && !deps.queryOpenIssues && isMultiSignalMode(config, { legacyMode: deps.legacyMode }) && hasReadyForProdOpenIssues);
+      || (!deps.queryOpenPrs && !deps.queryOpenIssues && isMultiSignalMode(config, { legacyMode: deps.legacyMode }) && (hasReadyForProdOpenIssues || hadPrevReadyForProd));
     if (shouldQueryProdRef) {
       const prodRefCacheKey = `gk-prodref-${config.repo}-${prodBranch}`;
       try {

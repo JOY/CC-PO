@@ -840,9 +840,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.29.0 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.29.0');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.29.0');
+test('the version is 2.29.1 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.29.1');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.29.1');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -6394,4 +6394,70 @@ test('2.29.0 PreToolUse guard enforces Model: "inherit" on invoke_subagent, bloc
     rmSync(tmpDir, { recursive: true, force: true });
   }
   assert.match(read('README.md'), /### Upgrading to 2\.29\.0/);
+});
+
+test('2.29.1 prod-release-shipped still wakes a PO when a promotion merge auto-closes its ready-for-prod issues before the next gatekeeper tick', () => {
+  const t0 = Date.parse('2026-12-18T01:03:00Z');
+  const esignIssues = [
+    { number: 9614, state: 'OPEN', labels: [{ name: 'line:esign' }, { name: 'ready-for-prod' }], updatedAt: '2026-12-18T00:00:00Z', comments: [] },
+    { number: 9615, state: 'OPEN', labels: [{ name: 'line:esign' }, { name: 'ready-for-prod' }], updatedAt: '2026-12-18T00:05:00Z', comments: [] },
+  ];
+  const seed = evaluateSignals({
+    po: { title: 'eSign PO', label: 'line:esign' },
+    session: { conversationId: 'd7c5bf8c-bf24-4ebe-ad25-8fa82aa5dbdd', lastPlannerMs: t0 - 30 * 60_000, lastActivityMs: t0 - 30 * 60_000, isRunning: false },
+    openPrs: [],
+    openIssues: esignIssues,
+    prodRefSha: 'dad29c0111111111111111111111111111111111',
+    prevPoState: {
+      prFingerprints: {},
+      issueFingerprints: Object.fromEntries(esignIssues.map((i) => [String(i.number), buildIssueFingerprint(i)])),
+      lastProdRefSha: 'dad29c0111111111111111111111111111111111',
+      emptyBrainstormSentAtMs: t0 - 120 * 60_000,
+      wakePromptVersion: WAKE_PROMPT_VERSION,
+    },
+    nowMs: t0,
+    config: { repo: 'DOS/Ludy', heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
+  });
+  assert.equal(seed.shouldWake, false);
+  assert.equal(seed.nextPoState.lastReadyForProdCount, 2);
+
+  // Promotion PR merges into main and auto-closes #9614 and #9615 before the next tick (openIssues -> []).
+  const autoClosedGate = evaluateGatekeeper({
+    config: {
+      repo: 'DOS/Ludy',
+      owner: 'JOY',
+      language: 'Vietnamese',
+      heartbeatActiveMinutes: 180,
+      heartbeatIdleMinutes: 720,
+      pos: [{ title: 'eSign PO', conversationId: 'd7c5bf8c-bf24-4ebe-ad25-8fa82aa5dbdd', label: 'line:esign' }],
+    },
+    poInspections: new Map([['eSign PO', {
+      po: { conversationId: 'd7c5bf8c-bf24-4ebe-ad25-8fa82aa5dbdd', lastPlannerMs: t0 - 30 * 60_000, lastActivityMs: t0 - 30 * 60_000, isRunning: false },
+      subSessions: [],
+    }]]),
+    restartTimes: { bootTime: '2026-12-10T00:00:00Z', appStartTime: '2026-12-10T00:00:00Z' },
+    openPrs: [],
+    openIssues: [],
+    prodRefSha: '48fd0f28fd70a73e1beb9f8b905e3b753ab6630c',
+    prevState: { poStates: { 'd7c5bf8c-bf24-4ebe-ad25-8fa82aa5dbdd': seed.nextPoState } },
+    nowMs: t0 + 10 * 60_000,
+  });
+  assert.equal(autoClosedGate.actions.length, 1);
+  assert.ok(autoClosedGate.actions[0].reasons.includes('prod-release-shipped'), 'auto-closed ready-for-prod issues must still trigger prod-release-shipped');
+  assert.match(autoClosedGate.actions[0].message, /Production branch advanced \(dad29c0 -> 48fd0f2\) and 2 previously tracked ready-for-prod issue\(s\) were closed during the release merge/);
+  assert.equal(autoClosedGate.nextPoStates['d7c5bf8c-bf24-4ebe-ad25-8fa82aa5dbdd'].lastReadyForProdCount, 0);
+
+  // Subsequent main advance when lastReadyForProdCount is already 0 must NOT spurious-wake.
+  const nextReleaseRes = evaluateSignals({
+    po: { title: 'eSign PO', label: 'line:esign' },
+    session: { conversationId: 'd7c5bf8c-bf24-4ebe-ad25-8fa82aa5dbdd', lastPlannerMs: t0 + 11 * 60_000, lastActivityMs: t0 + 11 * 60_000, isRunning: false },
+    openPrs: [],
+    openIssues: [],
+    prodRefSha: '9999999999999999999999999999999999999999',
+    prevPoState: autoClosedGate.nextPoStates['d7c5bf8c-bf24-4ebe-ad25-8fa82aa5dbdd'],
+    nowMs: t0 + 20 * 60_000,
+    config: { repo: 'DOS/Ludy', heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
+  });
+  assert.equal(nextReleaseRes.shouldWake, false, 'subsequent main advance with lastReadyForProdCount=0 must not wake');
+  assert.match(read('README.md'), /### Upgrading to 2\.29\.1/);
 });

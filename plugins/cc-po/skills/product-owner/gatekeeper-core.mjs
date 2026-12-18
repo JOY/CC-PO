@@ -1109,6 +1109,7 @@ export function evaluateSignals({
 
   // Signal 5b: prod-release-shipped (multi-signal mode).
   // Wakes a PO holding open ready-for-prod issues as soon as the Production branch advances,
+  // or when a promotion merge auto-closes its previously tracked ready-for-prod issues before the next tick,
   // instead of sleeping for the 12h idle heartbeat while live verification is overdue.
   const currentProdRefSha = typeof prodRefSha === 'string' && /^[0-9a-f]{7,40}$/i.test(prodRefSha.trim())
     ? prodRefSha.trim().toLowerCase()
@@ -1116,19 +1117,28 @@ export function evaluateSignals({
   const prevProdRefSha = typeof prevPoState?.lastProdRefSha === 'string'
     ? prevPoState.lastProdRefSha.trim().toLowerCase()
     : '';
+  const prevIssueFpValues = prevPoState?.issueFingerprints && typeof prevPoState.issueFingerprints === 'object'
+    ? Object.values(prevPoState.issueFingerprints)
+    : [];
+  const prevReadyForProdCount = Number.isInteger(prevPoState?.lastReadyForProdCount)
+    ? prevPoState.lastReadyForProdCount
+    : prevIssueFpValues.filter(
+      (fp) => extractIssueLabelsFromFingerprint(fp).some((l) => READY_FOR_PROD_LABEL_RE.test(l)),
+    ).length;
   if (
     useMultiSignal
     && !poIsPaused
     && currentProdRefSha
     && prevProdRefSha
     && currentProdRefSha !== prevProdRefSha
-    && readyForProdIssueNumbers.length > 0
+    && (readyForProdIssueNumbers.length > 0 || prevReadyForProdCount > 0)
   ) {
     reasons.push('prod-release-shipped');
     signals.prodReleaseShipped = {
       prevSha: prevProdRefSha,
       currentSha: currentProdRefSha,
       readyForProdCount: readyForProdIssueNumbers.length,
+      prevReadyForProdCount,
     };
   }
 
@@ -1263,6 +1273,7 @@ export function evaluateSignals({
     prFingerprints: validOpenPrs !== null ? currentPrFingerprints : (preservedState.prFingerprints ?? {}),
     issueFingerprints: Array.isArray(openIssues) ? currentIssueFingerprints : (preservedState.issueFingerprints ?? {}),
     lastProdRefSha: currentProdRefSha || (preservedState.lastProdRefSha ?? ''),
+    lastReadyForProdCount: Array.isArray(openIssues) ? readyForProdIssueNumbers.length : prevReadyForProdCount,
     subagentAlertedAt: nextSubAlerts,
     issueAlertedAt: nextIssueAlerts,
     subagentQuotaProbe: nextSubQuotaProbe,
