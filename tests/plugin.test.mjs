@@ -21,6 +21,7 @@ import {
   DEFAULT_HIGH_CONTEXT_TOKENS,
   extractIssueLabelsFromFingerprint,
   extractTrackedPrNumbers,
+  isMaintenanceCheckIn,
   isMultiSignalMode,
   isPausedCheckIn,
   releasePoLock,
@@ -840,9 +841,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.29.1 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.29.1');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.29.1');
+test('the version is 2.29.2 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.29.2');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.29.2');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -5777,7 +5778,7 @@ test('2.27.2 excludes Icebox/P3 from dispatchable backlog (triggering empty-brai
   const po = { title: 'eSign Product Owner', conversationId: 'd7c5bf8c-bf24-4ebe-ad25-8fa82aa5dbdd', label: 'line:esign' };
 
   // 1) Icebox / priority:P3 issues are routed to deferredBacklogNumbers (NOT dispatchableBacklogNumbers),
-  //    so a line with only Icebox/P3 + ready-for-prod transitions into 25m empty-brainstorm instead of 12h silence.
+  //    so a line with only Icebox/P3 (and 0 ready-for-prod) transitions into 25m empty-brainstorm instead of 12h silence.
   const onlyDeferred = evaluateSignals({
     po,
     session: { lastPlannerMs: thirtyMinAgo, lastActivityMs: thirtyMinAgo, isRunning: false },
@@ -5787,7 +5788,6 @@ test('2.27.2 excludes Icebox/P3 from dispatchable backlog (triggering empty-brai
     openIssues: [
       { number: 8400, state: 'OPEN', labels: [{ name: 'line:esign' }, { name: 'Icebox' }, { name: 'priority:P3' }], updatedAt: '2026-12-14T06:00:00Z', comments: [] },
       { number: 8523, state: 'OPEN', labels: [{ name: 'line:esign' }, { name: 'priority:P3' }], updatedAt: '2026-12-14T06:00:00Z', comments: [] },
-      { number: 8764, state: 'OPEN', labels: [{ name: 'line:esign' }, { name: 'ready-for-prod' }], updatedAt: '2026-12-14T17:00:00Z', comments: [] },
     ],
     prevPoState: {
       lastNonIdleAtMs: thirtyMinAgo - 10 * 60_000,
@@ -5801,7 +5801,7 @@ test('2.27.2 excludes Icebox/P3 from dispatchable backlog (triggering empty-brai
   assert.equal(onlyDeferred.shouldWake, true);
   assert.deepEqual(onlyDeferred.dispatchableBacklogNumbers, []);
   assert.deepEqual(onlyDeferred.deferredBacklogNumbers, [8523, 8400]);
-  assert.deepEqual(onlyDeferred.readyForProdIssueNumbers, [8764]);
+  assert.deepEqual(onlyDeferred.readyForProdIssueNumbers, []);
   assert.equal(onlyDeferred.signals.safetyHeartbeat?.mode, 'empty-brainstorm');
 
   // 2) An explicit owner reply on an Icebox/P3 issue STILL wakes immediately via issue-dispatchable-or-owner-reply.
@@ -6460,4 +6460,125 @@ test('2.29.1 prod-release-shipped still wakes a PO when a promotion merge auto-c
   });
   assert.equal(nextReleaseRes.shouldWake, false, 'subsequent main advance with lastReadyForProdCount=0 must not wake');
   assert.match(read('README.md'), /### Upgrading to 2\.29\.1/);
+});
+
+test('2.29.2 defers empty-brainstorm while ready-for-prod issues are open, triggers after Production ships, and suppresses brainstorm in Maintenance Mode', () => {
+  const t0 = Date.parse('2026-12-18T01:00:00Z');
+  const po = { title: 'eSign Product Owner', conversationId: 'd7c5bf8c-bf24-4ebe-ad25-8fa82aa5dbdd', label: 'line:esign' };
+  const readyIssues = [
+    { number: 8523, state: 'OPEN', labels: [{ name: 'line:esign' }, { name: 'Icebox' }, { name: 'priority:P3' }], updatedAt: '2026-12-14T06:00:00Z', comments: [] },
+    { number: 9614, state: 'OPEN', labels: [{ name: 'line:esign' }, { name: 'ready-for-prod' }], updatedAt: '2026-12-17T17:00:00Z', comments: [] },
+  ];
+  const readyFps = Object.fromEntries(readyIssues.map((i) => [String(i.number), buildIssueFingerprint(i)]));
+
+  // 1) With open ready-for-prod issues at +30m, do NOT burn empty-brainstorm; keep emptyBrainstormSentAtMs=0 and lastNonIdleAtMs fresh.
+  const waitingAt30m = evaluateSignals({
+    po,
+    session: { lastPlannerMs: t0 - 30 * 60_000, lastActivityMs: t0 - 30 * 60_000, isRunning: false },
+    openPrs: [],
+    openIssues: readyIssues,
+    prodRefSha: 'dad29c0111111111111111111111111111111111',
+    prevPoState: {
+      prFingerprints: {},
+      issueFingerprints: readyFps,
+      lastProdRefSha: 'dad29c0111111111111111111111111111111111',
+      lastNonIdleAtMs: t0 - 40 * 60_000,
+      emptyBrainstormSentAtMs: 0,
+      wakePromptVersion: WAKE_PROMPT_VERSION,
+    },
+    config: { repo: 'DOS/Ludy', owner: 'JOY', heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
+    nowMs: t0,
+  });
+  assert.equal(waitingAt30m.shouldWake, false, 'open ready-for-prod must NOT trigger premature empty-brainstorm at 30m');
+  assert.equal(waitingAt30m.nextPoState.emptyBrainstormSentAtMs, 0);
+  assert.equal(waitingAt30m.nextPoState.lastNonIdleAtMs, t0);
+
+  // At +185m with open ready-for-prod, enters awaiting-prod (180m cap), not empty-brainstorm.
+  const waitingAt185m = evaluateSignals({
+    po,
+    session: { lastPlannerMs: t0 - 185 * 60_000, lastActivityMs: t0 - 185 * 60_000, isRunning: false },
+    openPrs: [],
+    openIssues: readyIssues,
+    prodRefSha: 'dad29c0111111111111111111111111111111111',
+    prevPoState: waitingAt30m.nextPoState,
+    config: { repo: 'DOS/Ludy', owner: 'JOY', heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
+    nowMs: t0 + 185 * 60_000,
+  });
+  assert.equal(waitingAt185m.shouldWake, true);
+  assert.equal(waitingAt185m.signals.safetyHeartbeat?.mode, 'awaiting-prod');
+
+  // 2) Once Production ships and ready-for-prod clears, an active (non-maintenance) line fires one-shot empty-brainstorm at +30m.
+  const postProdTime = t0 + 30 * 60_000;
+  const afterProdActive = evaluateSignals({
+    po,
+    session: { lastPlannerMs: t0, lastActivityMs: t0, isRunning: false },
+    openPrs: [],
+    openIssues: [readyIssues[0]],
+    prodRefSha: 'dad29c0111111111111111111111111111111111',
+    prevPoState: waitingAt30m.nextPoState,
+    config: { repo: 'DOS/Ludy', owner: 'JOY', heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
+    nowMs: postProdTime,
+  });
+  assert.equal(afterProdActive.shouldWake, true);
+  assert.equal(afterProdActive.signals.safetyHeartbeat?.mode, 'empty-brainstorm');
+  assert.equal(afterProdActive.nextPoState.emptyBrainstormSentAtMs, postProdTime);
+
+  // 3) isMaintenanceCheckIn matches status headings and rejects prose mentions.
+  assert.equal(isMaintenanceCheckIn('# eSign PO\n\n## Status Summary: Maintenance Mode (`0/5` slots)\n'), true);
+  assert.equal(isMaintenanceCheckIn('Status: Chế độ Bảo trì\n'), true);
+  assert.equal(isMaintenanceCheckIn('## STATE: MAINTENANCE\n'), true);
+  assert.equal(isMaintenanceCheckIn('- **Next trigger:** Maintenance Mode per JOY\'s decision\n'), false);
+  assert.equal(isMaintenanceCheckIn('## Status: Active\n'), false);
+
+  // 4) Maintenance Mode line does NOT fire empty-brainstorm when empty, omits brainstorm prompt on idle heartbeat,
+  //    yet STILL wakes on prod-release-shipped when main advances.
+  const afterProdMaint = evaluateSignals({
+    po,
+    session: { lastPlannerMs: t0, lastActivityMs: t0, isRunning: false, isMaintenance: true },
+    openPrs: [],
+    openIssues: [readyIssues[0]],
+    prodRefSha: 'dad29c0111111111111111111111111111111111',
+    prevPoState: waitingAt30m.nextPoState,
+    config: { repo: 'DOS/Ludy', owner: 'JOY', heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
+    nowMs: postProdTime,
+  });
+  assert.equal(afterProdMaint.shouldWake, false, 'Maintenance Mode PO must NOT fire empty-brainstorm');
+  assert.equal(afterProdMaint.isMaintenance, true);
+
+  const idleMaintGate = evaluateGatekeeper({
+    config: {
+      repo: 'DOS/Ludy',
+      owner: 'JOY',
+      language: 'Vietnamese',
+      heartbeatActiveMinutes: 180,
+      heartbeatIdleMinutes: 720,
+      pos: [{ title: 'eSign Product Owner', conversationId: po.conversationId, label: 'line:esign' }],
+    },
+    poInspections: new Map([['eSign Product Owner', {
+      po: { conversationId: po.conversationId, lastPlannerMs: t0 - 730 * 60_000, lastActivityMs: t0 - 730 * 60_000, isRunning: false, isMaintenance: true },
+      subSessions: [],
+    }]]),
+    restartTimes: { bootTime: '2026-12-10T00:00:00Z', appStartTime: '2026-12-10T00:00:00Z' },
+    openPrs: [],
+    openIssues: [readyIssues[0]],
+    prodRefSha: 'dad29c0111111111111111111111111111111111',
+    prevState: { poStates: { [po.conversationId]: waitingAt30m.nextPoState } },
+    nowMs: t0,
+  });
+  assert.equal(idleMaintGate.actions.length, 1);
+  assert.doesNotMatch(idleMaintGate.actions[0].message, /proactively brainstorm 3-5 concrete next backlog proposals/i);
+
+  const maintProdShipped = evaluateSignals({
+    po,
+    session: { lastPlannerMs: t0, lastActivityMs: t0, isRunning: false, isMaintenance: true },
+    openPrs: [],
+    openIssues: [readyIssues[0]],
+    prodRefSha: '48fd0f28fd70a73e1beb9f8b905e3b753ab6630c',
+    prevPoState: waitingAt30m.nextPoState,
+    config: { repo: 'DOS/Ludy', owner: 'JOY', heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
+    nowMs: t0 + 10 * 60_000,
+  });
+  assert.equal(maintProdShipped.shouldWake, true, 'Maintenance Mode PO must STILL wake on prod-release-shipped');
+  assert.ok(maintProdShipped.reasons.includes('prod-release-shipped'));
+  assert.match(read('README.md'), /### Upgrading to 2\.29\.2/);
 });
