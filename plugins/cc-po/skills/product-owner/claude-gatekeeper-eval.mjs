@@ -22,6 +22,7 @@ import {
   evaluateSignals,
   expandHome,
   extractTrackedPrNumbers,
+  isMaintenanceCheckIn,
   isPausedCheckIn,
   parseTimeMs,
   readJsonState,
@@ -345,6 +346,7 @@ function buildClaudeWakeMessage({ po, config, evalResult, restartTimes, nowIso }
   if (
     (evalResult.signals?.safetyHeartbeat?.mode === 'idle' || evalResult.signals?.safetyHeartbeat?.mode === 'empty-brainstorm')
     && !evalResult.isPaused
+    && !evalResult.isMaintenance
     && dispatchableBacklogNumbers.length === 0
     && (!readyPrs || readyPrs.length === 0)
     && idleSubs.length === 0
@@ -681,6 +683,7 @@ export function runClaudeGatekeeperEval(opts, deps = {}) {
       return {
         ...po,
         paused: Boolean(po.paused || isPausedCheckIn(text)),
+        maintenance: Boolean(po.maintenance || isMaintenanceCheckIn(text)),
         trackedPrNumbers: po.trackedPrNumbers ?? extractTrackedPrNumbers(text),
       };
     } catch {

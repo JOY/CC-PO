@@ -41,6 +41,7 @@ import {
   expandHome,
   extractTrackedPrNumbers,
   inferProfileName,
+  isMaintenanceCheckIn,
   isMultiSignalMode,
   isPausedCheckIn,
   normalizeLabelNames,
@@ -525,6 +526,7 @@ function buildWakeMessage({ po, config, evalResult, restartTimes, nowIso, useMul
     if (
       (evalResult.signals?.safetyHeartbeat?.mode === 'idle' || evalResult.signals?.safetyHeartbeat?.mode === 'empty-brainstorm')
       && !evalResult.isPaused
+      && !evalResult.isMaintenance
       && dispatchableBacklogNumbers.length === 0
       && (!readyPrs || readyPrs.length === 0)
       && idleSubs.length === 0
@@ -619,6 +621,7 @@ export function evaluateGatekeeper({
         lastTurnStatus: evalResult.lastTurnStatus,
         hasError: evalResult.hasError,
         isPaused: evalResult.isPaused,
+        isMaintenance: evalResult.isMaintenance,
         backoffRemainingMs: evalResult.backoffRemainingMs,
       });
       continue;
@@ -648,6 +651,7 @@ export function evaluateGatekeeper({
       lastTurnStatus: evalResult.lastTurnStatus,
       hasError: evalResult.hasError,
       isPaused: evalResult.isPaused,
+      isMaintenance: evalResult.isMaintenance,
       message,
     });
   }
@@ -1504,6 +1508,7 @@ export function runGatekeeper(configPath, deps = {}) {
           if (livePo) poInfo = applyLiveConversationState(poInfo, livePo);
         }
         poInfo.isPaused = Boolean(po.paused || isPausedCheckIn(checkInText));
+        poInfo.isMaintenance = Boolean(po.maintenance || isMaintenanceCheckIn(checkInText));
         poInfo.trackedPrNumbers = extractTrackedPrNumbers(checkInText);
         excludedPoIds.add(poInfo.conversationId);
       }

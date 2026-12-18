@@ -41,6 +41,7 @@ const READY_FOR_PROD_LABEL_RE = /^ready[-_ ]?for[-_ ]?prod$/i;
 const DEFERRED_ISSUE_LABEL_RE = /^(?:icebox|status:icebox|priority:p3|p3)$/i;
 const LINE_LABEL_RE = /^line:/i;
 const PAUSED_CHECKIN_RE = /(?:^|\n)\s*(?:#{1,3}\s*)?(?:STATE|Status)\s*:\s*PAUSED\b/i;
+const MAINTENANCE_CHECKIN_RE = /(?:^|\n)\s*(?:#{1,3}\s*)?(?:STATE|Status(?:\s+Summary)?)\s*:\s*(?:MAINTENANCE(?:\s+MODE)?|CHẾ\s+ĐỘ\s+BẢO\s+TRÌ|BẢO\s+TRÌ)(?=\s|$|[(\[,;.\-—])/i;
 const HANDOFF_COMMENT_RE = /(?:^|\n)\s*handoff\s*:/i;
 const CLAIM_OR_CHECKPOINT_RE = /(?:^|\n)\s*(?:claim|checkpoint)\s*:/i;
 const RELEASE_OR_DONE_RE = /(?:^|\n)\s*(?:release|handoff|done)\s*:/i;
@@ -113,6 +114,10 @@ export function normalizePoPrLabels(po) {
 
 export function isPausedCheckIn(text) {
   return typeof text === 'string' && PAUSED_CHECKIN_RE.test(text);
+}
+
+export function isMaintenanceCheckIn(text) {
+  return typeof text === 'string' && MAINTENANCE_CHECKIN_RE.test(text);
 }
 
 export function collectUniquePoLabels(pos) {
@@ -662,6 +667,7 @@ export function evaluateSignals({
   const poIsQuotaOrError = lastTurnStatus === 'quota' || lastTurnStatus === 'error';
   const poHasError = Boolean(session.hasError || poIsQuotaOrError);
   const poIsPaused = Boolean(po?.paused || session?.isPaused);
+  const poIsMaintenance = Boolean(po?.maintenance || session?.isMaintenance);
   const restartAfterActivityEarly = latestRestartMs > 0 && latestRestartMs > lastPlannerMs;
 
   // When a PO is actively blocked on an unanswered ask_question popup, Antigravity queues
@@ -690,6 +696,7 @@ export function evaluateSignals({
       lastTurnStatus,
       hasError: poHasError,
       isPaused: poIsPaused,
+      isMaintenance: poIsMaintenance,
       nextPoState: preservedState,
     };
   }
@@ -746,6 +753,7 @@ export function evaluateSignals({
         lastTurnStatus,
         hasError: poHasError,
         isPaused: poIsPaused,
+        isMaintenance: poIsMaintenance,
         nextPoState: preservedState,
       };
     }
@@ -1147,7 +1155,7 @@ export function evaluateSignals({
   // 5 tiers:
   //   - backlog (0 healthy PRs, 0 subagents, >=1 dispatchable issue or stalled PR): 25m -> 50m -> 100m -> 360m
   //   - active (healthy open PRs or active subagents): 180m
-  //   - empty-brainstorm (one-shot 25m nudge after a line transitions to 0 PRs / 0 dispatchable work without a popup)
+  //   - empty-brainstorm (one-shot 25m nudge after a line transitions to 0 PRs / 0 dispatchable / 0 ready-for-prod work without a popup; skips PAUSED & Maintenance Mode lines)
   //   - awaiting-prod (0 active work, >=1 open ready-for-prod issue): capped at active heartbeat (180m) instead of 720m
   //   - idle (truly empty after one-shot brainstorm, or paused): 720m
   const idleMs = nowMs - lastPlannerMs;
@@ -1168,6 +1176,7 @@ export function evaluateSignals({
     const hasHealthyPrInFlight = healthyInFlightPrs.length > 0;
     const hasStalledPrs = !poIsPaused && !hasActiveSubs && stalledPrs.length > 0;
     const hasWorkInFlight = hasActiveSubs || hasHealthyPrInFlight;
+    const hasReadyForProd = readyForProdIssueNumbers.length > 0;
     const hasDispatchableBacklog = !poIsPaused && !hasWorkInFlight && (dispatchableBacklogNumbers.length > 0 || hasStalledPrs);
     const issueSigPart = dispatchableBacklogNumbers.length > 0
       ? [...dispatchableBacklogNumbers].sort((a, b) => a - b).join(',')
@@ -1200,7 +1209,7 @@ export function evaluateSignals({
     nextIdleBacklogWakes = prevIdleBacklogWakes;
     nextIdleBacklogSig = backlogSig;
 
-    if (hasWorkInFlight || hasDispatchableBacklog) {
+    if (hasWorkInFlight || hasDispatchableBacklog || hasReadyForProd) {
       nextLastNonIdleAtMs = nowMs;
       nextEmptyBrainstormSentAtMs = 0;
     }
@@ -1211,8 +1220,10 @@ export function evaluateSignals({
     const emptyBrainstormEligible = Boolean(
       config?.emptyLineBrainstorm !== false
       && !poIsPaused
+      && !poIsMaintenance
       && !hasWorkInFlight
       && !hasDispatchableBacklog
+      && (!hasReadyForProd || upgradedFromOlderPrompt)
       && prevPoState
       && (nextLastNonIdleAtMs > 0 || upgradedFromOlderPrompt)
       && !(nextEmptyBrainstormSentAtMs > 0),
@@ -1306,6 +1317,7 @@ export function evaluateSignals({
     lastTurnStatus,
     hasError: poHasError,
     isPaused: poIsPaused,
+    isMaintenance: poIsMaintenance,
     nextPoState,
   };
 

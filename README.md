@@ -1440,6 +1440,12 @@ Antigravity.
   - Previously, when a Production promotion PR (e.g. `dev -> main` with `Closes #...`) auto-closed all of a PO's `ready-for-prod` issues before the next 10-minute gatekeeper tick, `readyForProdIssueNumbers.length` dropped to `0`, so `prod-release-shipped` did not fire and `agy-gatekeeper.mjs` skipped querying the `main` ref — leaving the PO asleep instead of verifying live Production, posting `done:` comments, and reporting `✅ XONG`.
   - Gatekeeper state now tracks `lastReadyForProdCount` (falling back to previous `issueFingerprints`), queries `productionBranch` whenever any PO had `lastReadyForProdCount > 0`, and fires `prod-release-shipped` on the transition from `> 0` to `0` while still keeping subsequent `0 -> 0` releases silent.
 
+### Upgrading to 2.29.2
+
+- **Defer `empty-brainstorm` until `ready-for-prod` issues ship & respect Maintenance Mode (`gatekeeper-core.mjs`, `agy-gatekeeper.mjs`, `claude-gatekeeper-eval.mjs`):**
+  - Previously, `empty-brainstorm` fired its one-shot 25-minute nudge while a line still had open `ready-for-prod` issues awaiting Production, consuming `emptyBrainstormSentAtMs` prematurely so the line dropped to 12-hour `idle` after Production actually shipped. `hasReadyForProd` now keeps the line in `awaiting-prod` with `emptyBrainstormSentAtMs = 0`, so active lines cleanly trigger `empty-brainstorm` 25 minutes after Production closes their `ready-for-prod` issues.
+  - Added `isMaintenanceCheckIn()` recognizing `Status: Maintenance Mode`, `Status Summary: Maintenance Mode`, and `Chế độ Bảo trì` in PO check-in files: Maintenance Mode lines suppress `empty-brainstorm` (and omit the brainstorm prompt on idle heartbeats) while still waking on `prod-release-shipped`, `awaiting-prod`, PR changes, bug issues, and owner replies.
+
 ## License
 
 [MIT](LICENSE)
