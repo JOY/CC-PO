@@ -1453,6 +1453,14 @@ Antigravity.
   - `resolveRecoverySendOptions()` now attaches `--as-user --model=<preferredModel>` on `restart` wakes, `modelDrift` wakes, 0-tool bare-dash pattern-breaker wakes, and `quota-recovery-probe` error/unanswered wakes (eliminating all `model: ''` recovery paths).
   - `inspectConversation()` inspects the latest `PLANNER_RESPONSE` model from `transcript.jsonl` to detect `modelDrift` with zero extra I/O, and `evaluateSignals()` fires `model-drift-recovery` once per drifted step (guarded by `lastModelDriftKey` + a 120-minute cooldown `DEFAULT_MODEL_DRIFT_COOLDOWN_MINUTES`) so even idle drifted POs snap back cleanly without looping.
 
+### Upgrading to 2.29.4
+
+- **Escalate dodged `empty-brainstorm` wakes & strip conflicting quiet-turn escape hatch (`gatekeeper-core.mjs`, `agy-gatekeeper.mjs`, `claude-gatekeeper-eval.mjs`):**
+  - Previously, when an active empty PO received an `empty-brainstorm` wake, the generic `"Quiet-turn rule: ... if nothing new for owner, end with one concrete status line"` sentence conflicted with the brainstorm directive; if the PO replied with a 1-line `⏳ 0/5` status without calling `ask_question`, the one-shot `emptyBrainstormSentAtMs` was burned and the PO slept for 12 hours.
+  - `empty-brainstorm` wakes now omit the quiet-turn escape hatch, emit `EMPTY-LINE BRAINSTORM REQUIRED`, and `inspectConversation()` detects dodged quiet zero-slot replies (`lastTurnEndedQuietZeroSlot`) so `evaluateSignals()` escalates up to 3 attempts (`25m -> 50m -> 100m`) before dropping to `720m` idle. Bumped `WAKE_PROMPT_VERSION` to `9`.
+- **Poll promoted `main` work awaiting live Production deploy verification (`hasPendingProdVerifyCheckIn`):**
+  - When `main` merges and auto-closes `ready-for-prod` issues before an async backend deploy/tag finishes, POs record the pending verification in their check-in file. `hasPendingProdVerifyCheckIn()` detects active promoted-to-main pending-verification lines (ignoring `Merged on dev` and completed sections) and wakes the PO every 30 minutes (`awaiting-prod-verify`, even in Maintenance Mode) until live verification completes and the check-in is cleared.
+
 ## License
 
 [MIT](LICENSE)

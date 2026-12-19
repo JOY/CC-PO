@@ -40,6 +40,7 @@ import {
   evaluateSignals,
   expandHome,
   extractTrackedPrNumbers,
+  hasPendingProdVerifyCheckIn,
   inferProfileName,
   isMaintenanceCheckIn,
   isMultiSignalMode,
@@ -227,6 +228,8 @@ export function inspectConversation(brainDir, conversationId, nowMs = Date.now()
   let lastPlannerMs = null;
   let consecutiveUnansweredWakes = 0;
   let consecutiveZeroToolWakes = 0;
+  let lastPlannerText = '';
+  let askedUserInCurrentTurn = false;
   let inGatekeeperWakeTurn = false;
   let sawToolInWakeTurn = false;
   let lastWakeAtMs = null;
@@ -265,6 +268,7 @@ export function inspectConversation(brainDir, conversationId, nowMs = Date.now()
       const hasTextContent = typeof step.content === 'string' && step.content.trim().length > 0;
       if (!isErrStatus) {
         if (createdMs !== null) lastPlannerMs = createdMs;
+        if (hasTextContent) lastPlannerText = step.content.trim();
         const stepContextTokens = (Number(step.input_tokens) || 0) + (Number(step.cache_read_tokens) || 0);
         if (stepContextTokens > 0) lastContextTokens = stepContextTokens;
         consecutiveUnansweredWakes = 0;
@@ -308,6 +312,7 @@ export function inspectConversation(brainDir, conversationId, nowMs = Date.now()
             sentMessageInCurrentTurn = true;
           } else if (toolName === 'ask_question' || toolName === 'AskUserQuestion') {
             askedUserPending = true;
+            askedUserInCurrentTurn = true;
             pendingAskStepIndex = baseIndex !== null ? baseIndex + 1 + i : null;
           }
         }
@@ -323,6 +328,7 @@ export function inspectConversation(brainDir, conversationId, nowMs = Date.now()
       }
       if (WAKE_STEP_TYPES.has(stepType)) {
         sentMessageInCurrentTurn = false;
+        askedUserInCurrentTurn = false;
         if (isGatekeeperWakeText(step.content, stepType)) {
           consecutiveUnansweredWakes += 1;
           inGatekeeperWakeTurn = true;
@@ -409,6 +415,12 @@ export function inspectConversation(brainDir, conversationId, nowMs = Date.now()
     || askedUserPending;
   const sentMessageToPoAfterLastTurn = sentMessageInCurrentTurn;
   const modelDrift = Boolean(lastModel && isDisallowedWakeModel(lastModel));
+  const lastTurnEndedQuietZeroSlot = Boolean(
+    !waitingForUser
+    && !askedUserInCurrentTurn
+    && /^\s*⏳\s*0\/\d+\b/.test(lastPlannerText)
+    && !/(?:📌\s*ĐÃ\s*HỎI|✅\s*ANH\s*CHỌN)/i.test(lastPlannerText),
+  );
 
   return {
     conversationId: id,
@@ -422,6 +434,7 @@ export function inspectConversation(brainDir, conversationId, nowMs = Date.now()
     isRunning: freshStepRunning || mtimeRunning,
     consecutiveUnansweredWakes,
     consecutiveZeroToolWakes,
+    lastTurnEndedQuietZeroSlot,
     lastContextTokens,
     lastModel,
     lastModelStepIndex,
@@ -471,7 +484,11 @@ function buildWakeMessage({ po, config, evalResult, restartTimes, nowIso, useMul
       .join('; ')
     : 'none';
 
-  let message = `Gatekeeper wake at ${nowIso} (reasons: ${reasons.join(', ')}). Ready PRs of your line: ${readyText}. Idle sub-sessions of your line: ${idleText}. Do one short turn: merge or review the ready PRs, feed or archive the idle sub-sessions, resume work a crash cut off, answer messages. Then end the turn. Keep no check-in schedule loop: the gatekeeper and real events wake you. Your check-in file is ${po.checkInFile || 'none'}; use the one you already keep if it differs. Read only what this needs. Quiet-turn rule: NEVER reply bare "—" and NEVER end with 0 tool calls — always run at least one live verification tool (manage_subagents, gh pr list, or gh issue list) first; if nothing new for ${owner} after checking, end with one concrete status line (e.g. "⏳ 2/5 · PR #123 CI running") and put milestones/Q&A recaps only in your final turn-end message.`;
+  const isEmptyBrainstormWake = evalResult.signals?.safetyHeartbeat?.mode === 'empty-brainstorm';
+  const quietTurnClause = isEmptyBrainstormWake
+    ? 'NEVER reply bare "—" and NEVER end with 0 tool calls — always run live verification tools first.'
+    : `Quiet-turn rule: NEVER reply bare "—" and NEVER end with 0 tool calls — always run at least one live verification tool (manage_subagents, gh pr list, or gh issue list) first; if nothing new for ${owner} after checking, end with one concrete status line (e.g. "⏳ 2/5 · PR #123 CI running") and put milestones/Q&A recaps only in your final turn-end message.`;
+  let message = `Gatekeeper wake at ${nowIso} (reasons: ${reasons.join(', ')}). Ready PRs of your line: ${readyText}. Idle sub-sessions of your line: ${idleText}. Do one short turn: merge or review the ready PRs, feed or archive the idle sub-sessions, resume work a crash cut off, answer messages. Then end the turn. Keep no check-in schedule loop: the gatekeeper and real events wake you. Your check-in file is ${po.checkInFile || 'none'}; use the one you already keep if it differs. Read only what this needs. ${quietTurnClause}`;
 
   const zeroToolWakes = Number(evalResult?.consecutiveZeroToolWakes ?? 0) || 0;
   if (zeroToolWakes >= 1) {
@@ -534,8 +551,11 @@ function buildWakeMessage({ po, config, evalResult, restartTimes, nowIso, useMul
     if (readyForProdIssueNumbers.length > 0 && !evalResult.isPaused) {
       message += ` Ready-for-prod issues awaiting Production release (${readyForProdIssueNumbers.length}): ${formatIssueSample(readyForProdIssueNumbers, 5)} — check if a dev->main promotion batch or Production/pilot tag cut is due; if waiting on ${owner}'s release or next-stage approval and no popup is open, you MUST call ask_question popup with concrete ${language} options (never just write "waiting for your approval" in plain text and end the turn).`;
     }
+    if (evalResult.signals?.safetyHeartbeat?.mode === 'awaiting-prod-verify') {
+      message += ` Check-in lists promoted main work awaiting live Production deploy verification. Action required: verify the live Production version/health endpoint right now; if the promoted build is now LIVE, post done: comments on the closed issues, move them to Done, remove the pending-verify section from your check-in, and report ✅ XONG to ${owner}.`;
+    }
     if (
-      (evalResult.signals?.safetyHeartbeat?.mode === 'idle' || evalResult.signals?.safetyHeartbeat?.mode === 'empty-brainstorm')
+      (evalResult.signals?.safetyHeartbeat?.mode === 'idle' || isEmptyBrainstormWake)
       && !evalResult.isPaused
       && !evalResult.isMaintenance
       && dispatchableBacklogNumbers.length === 0
@@ -545,7 +565,15 @@ function buildWakeMessage({ po, config, evalResult, restartTimes, nowIso, useMul
       const deferredNote = deferredBacklogNumbers.length > 0
         ? ` Only Icebox/P3 issues remain (${deferredBacklogNumbers.length}: ${formatIssueSample(deferredBacklogNumbers, 6)}).`
         : '';
-      message += ` Line has 0 open PRs, 0 sub-sessions, and 0 dispatchable issues.${deferredNote} First verify non-ready-for-prod backlog via gh issue list --state open --label <line> --search "-label:ready-for-prod -label:owner-action" (never declare empty from an unfiltered --limit 30 list); if verified dev work awaits Production, advance promotion or ask ${owner} via ask_question popup; otherwise if Ready and Backlog are genuinely empty and you have not recently proposed next work, read roadmap_sources + product gaps and proactively brainstorm 3-5 concrete next backlog proposals with ${owner} via popup (or ask whether to pull Icebox/P3 items; you MUST call ask_question with concrete ${language} options for next-stage work or pending owner-action sign-offs, never silently pause in plain text).`;
+      if (isEmptyBrainstormWake) {
+        const attempt = Number(evalResult.signals?.safetyHeartbeat?.attempt ?? 1) || 1;
+        const escalation = attempt >= 2
+          ? ` ESCALATION (empty-brainstorm attempt #${attempt}/3 — previous brainstorm wake ended with a quiet "⏳ 0/5" no-op without calling ask_question or dispatching work): STOP replying with "⏳ 0/5" status lines!`
+          : '';
+        message += `${escalation} EMPTY-LINE BRAINSTORM REQUIRED (overrides quiet-turn rule — do NOT reply with a 1-line "⏳ 0/5" no-op): Line has 0 open PRs, 0 sub-sessions, and 0 dispatchable issues.${deferredNote} First verify non-ready-for-prod backlog via gh issue list --state open --label <line> --search "-label:ready-for-prod -label:owner-action" (never declare empty from an unfiltered --limit 30 list); if verified dev work awaits Production, advance promotion or ask ${owner} via ask_question popup; otherwise read roadmap_sources + product gaps and proactively brainstorm 3-5 concrete next backlog proposals with ${owner} via popup (or ask whether to pull Icebox/P3 items; you MUST call ask_question with concrete ${language} options in THIS turn — never silently pause in plain text or reply "⏳ 0/5" unless ${owner} explicitly put this line in Maintenance Mode / PAUSED).`;
+      } else {
+        message += ` Line has 0 open PRs, 0 sub-sessions, and 0 dispatchable issues.${deferredNote} First verify non-ready-for-prod backlog via gh issue list --state open --label <line> --search "-label:ready-for-prod -label:owner-action" (never declare empty from an unfiltered --limit 30 list); if verified dev work awaits Production, advance promotion or ask ${owner} via ask_question popup; otherwise if Ready and Backlog are genuinely empty and you have not recently proposed next work, read roadmap_sources + product gaps and proactively brainstorm 3-5 concrete next backlog proposals with ${owner} via popup (or ask whether to pull Icebox/P3 items; you MUST call ask_question with concrete ${language} options for next-stage work or pending owner-action sign-offs, never silently pause in plain text).`;
+      }
     }
     const highContextThreshold = Number.isInteger(Number(config?.highContextTokens)) && Number(config.highContextTokens) > 0
       ? Number(config.highContextTokens)
@@ -1562,6 +1590,7 @@ export function runGatekeeper(configPath, deps = {}) {
         }
         poInfo.isPaused = Boolean(po.paused || isPausedCheckIn(checkInText));
         poInfo.isMaintenance = Boolean(po.maintenance || isMaintenanceCheckIn(checkInText));
+        poInfo.hasPendingProdVerify = Boolean(po.pendingProdVerify || hasPendingProdVerifyCheckIn(checkInText));
         poInfo.trackedPrNumbers = extractTrackedPrNumbers(checkInText);
         excludedPoIds.add(poInfo.conversationId);
       }

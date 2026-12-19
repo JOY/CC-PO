@@ -22,6 +22,7 @@ import {
   evaluateSignals,
   expandHome,
   extractTrackedPrNumbers,
+  hasPendingProdVerifyCheckIn,
   isMaintenanceCheckIn,
   isPausedCheckIn,
   parseTimeMs,
@@ -343,8 +344,12 @@ function buildClaudeWakeMessage({ po, config, evalResult, restartTimes, nowIso }
   if (readyForProdIssueNumbers.length > 0 && !evalResult.isPaused) {
     message += ` Ready-for-prod issues awaiting Production release (${readyForProdIssueNumbers.length}): ${formatIssueSample(readyForProdIssueNumbers, 5)} — check if a dev->main promotion batch or Production/pilot tag cut is due; if waiting on ${owner}'s release or next-stage approval and no popup is open, you MUST call AskUserQuestion popup with concrete ${language} options (never just write "waiting for your approval" in plain text and end the turn).`;
   }
+  if (evalResult.signals?.safetyHeartbeat?.mode === 'awaiting-prod-verify') {
+    message += ` Check-in lists promoted main work awaiting live Production deploy verification. Action required: verify the live Production version/health endpoint right now; if the promoted build is now LIVE, post done: comments on the closed issues, move them to Done, remove the pending-verify section from your check-in, and report ✅ XONG to ${owner}.`;
+  }
+  const isEmptyBrainstormWake = evalResult.signals?.safetyHeartbeat?.mode === 'empty-brainstorm';
   if (
-    (evalResult.signals?.safetyHeartbeat?.mode === 'idle' || evalResult.signals?.safetyHeartbeat?.mode === 'empty-brainstorm')
+    (evalResult.signals?.safetyHeartbeat?.mode === 'idle' || isEmptyBrainstormWake)
     && !evalResult.isPaused
     && !evalResult.isMaintenance
     && dispatchableBacklogNumbers.length === 0
@@ -354,7 +359,15 @@ function buildClaudeWakeMessage({ po, config, evalResult, restartTimes, nowIso }
     const deferredNote = deferredBacklogNumbers.length > 0
       ? ` Only Icebox/P3 issues remain (${deferredBacklogNumbers.length}: ${formatIssueSample(deferredBacklogNumbers, 6)}).`
       : '';
-    message += ` Line has 0 open PRs, 0 sub-sessions, and 0 dispatchable issues.${deferredNote} First verify non-ready-for-prod backlog via gh issue list --state open --label <line> --search "-label:ready-for-prod -label:owner-action" (never declare empty from an unfiltered --limit 30 list); if verified dev work awaits Production, advance promotion or ask ${owner} via AskUserQuestion popup; otherwise if Ready and Backlog are genuinely empty and you have not recently proposed next work, read roadmap_sources + product gaps and proactively brainstorm 3-5 concrete next backlog proposals with ${owner} via popup (or ask whether to pull Icebox/P3 items; you MUST call AskUserQuestion with concrete ${language} options for next-stage work or pending owner-action sign-offs, never silently pause in plain text).`;
+    if (isEmptyBrainstormWake) {
+      const attempt = Number(evalResult.signals?.safetyHeartbeat?.attempt ?? 1) || 1;
+      const escalation = attempt >= 2
+        ? ` ESCALATION (empty-brainstorm attempt #${attempt}/3 — previous brainstorm wake ended with a quiet "⏳ 0/5" no-op without calling AskUserQuestion or dispatching work): STOP replying with "⏳ 0/5" status lines!`
+        : '';
+      message += `${escalation} EMPTY-LINE BRAINSTORM REQUIRED (overrides quiet-turn rule — do NOT reply with a 1-line "⏳ 0/5" no-op): Line has 0 open PRs, 0 sub-sessions, and 0 dispatchable issues.${deferredNote} First verify non-ready-for-prod backlog via gh issue list --state open --label <line> --search "-label:ready-for-prod -label:owner-action" (never declare empty from an unfiltered --limit 30 list); if verified dev work awaits Production, advance promotion or ask ${owner} via AskUserQuestion popup; otherwise read roadmap_sources + product gaps and proactively brainstorm 3-5 concrete next backlog proposals with ${owner} via popup (or ask whether to pull Icebox/P3 items; you MUST call AskUserQuestion with concrete ${language} options in THIS turn — never silently pause in plain text or reply "⏳ 0/5" unless ${owner} explicitly put this line in Maintenance Mode / PAUSED).`;
+    } else {
+      message += ` Line has 0 open PRs, 0 sub-sessions, and 0 dispatchable issues.${deferredNote} First verify non-ready-for-prod backlog via gh issue list --state open --label <line> --search "-label:ready-for-prod -label:owner-action" (never declare empty from an unfiltered --limit 30 list); if verified dev work awaits Production, advance promotion or ask ${owner} via AskUserQuestion popup; otherwise if Ready and Backlog are genuinely empty and you have not recently proposed next work, read roadmap_sources + product gaps and proactively brainstorm 3-5 concrete next backlog proposals with ${owner} via popup (or ask whether to pull Icebox/P3 items; you MUST call AskUserQuestion with concrete ${language} options for next-stage work or pending owner-action sign-offs, never silently pause in plain text).`;
+    }
   }
   if (evalResult.signals?.quotaRecoveryProbe) {
     message += ' Quota recovery probe: check availability and resume paused sub-sessions if recovered.';
@@ -684,6 +697,7 @@ export function runClaudeGatekeeperEval(opts, deps = {}) {
         ...po,
         paused: Boolean(po.paused || isPausedCheckIn(text)),
         maintenance: Boolean(po.maintenance || isMaintenanceCheckIn(text)),
+        pendingProdVerify: Boolean(po.pendingProdVerify || hasPendingProdVerifyCheckIn(text)),
         trackedPrNumbers: po.trackedPrNumbers ?? extractTrackedPrNumbers(text),
       };
     } catch {
