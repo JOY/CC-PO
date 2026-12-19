@@ -22,6 +22,7 @@ import {
   DEFAULT_MODEL_DRIFT_COOLDOWN_MINUTES,
   extractIssueLabelsFromFingerprint,
   extractTrackedPrNumbers,
+  hasPendingProdVerifyCheckIn,
   isMaintenanceCheckIn,
   isMultiSignalMode,
   isPausedCheckIn,
@@ -845,9 +846,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.29.3 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.29.3');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.29.3');
+test('the version is 2.29.4 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.29.4');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.29.4');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -5774,7 +5775,7 @@ test('2.27.1 detects 0-tool bare-dash wake collapse and breaks loop automaticall
 });
 
 test('2.27.2 excludes Icebox/P3 from dispatchable backlog (triggering empty-brainstorm) and adds high-context /compact reminder', () => {
-  assert.equal(WAKE_PROMPT_VERSION, 8);
+  assert.ok(WAKE_PROMPT_VERSION >= 8);
   assert.equal(DEFAULT_HIGH_CONTEXT_TOKENS, 200_000);
 
   const nowMs = Date.parse('2026-12-15T02:00:00Z');
@@ -5796,7 +5797,7 @@ test('2.27.2 excludes Icebox/P3 from dispatchable backlog (triggering empty-brai
     prevPoState: {
       lastNonIdleAtMs: thirtyMinAgo - 10 * 60_000,
       emptyBrainstormSentAtMs: 0,
-      wakePromptVersion: 8,
+      wakePromptVersion: WAKE_PROMPT_VERSION,
       issueFingerprints: {},
     },
     config: { repo: 'DOS/Ludy', owner: 'JOY', heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
@@ -5827,7 +5828,7 @@ test('2.27.2 excludes Icebox/P3 from dispatchable backlog (triggering empty-brai
     prevPoState: {
       lastNonIdleAtMs: 0,
       emptyBrainstormSentAtMs: thirtyMinAgo,
-      wakePromptVersion: 8,
+      wakePromptVersion: WAKE_PROMPT_VERSION,
       issueFingerprints: {},
     },
     config: { repo: 'DOS/Ludy', owner: 'JOY', heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
@@ -5862,7 +5863,7 @@ test('2.27.2 excludes Icebox/P3 from dispatchable backlog (triggering empty-brai
       openIssues: [
         { number: 8400, state: 'OPEN', labels: [{ name: 'line:esign' }, { name: 'Icebox' }, { name: 'priority:P3' }], updatedAt: '2026-12-14T06:00:00Z', comments: [] },
       ],
-      prevState: { poStates: { [cid]: { lastNonIdleAtMs: thirtyMinAgo - 10 * 60_000, emptyBrainstormSentAtMs: 0, wakePromptVersion: 8, issueFingerprints: {} } } },
+      prevState: { poStates: { [cid]: { lastNonIdleAtMs: thirtyMinAgo - 10 * 60_000, emptyBrainstormSentAtMs: 0, wakePromptVersion: WAKE_PROMPT_VERSION, issueFingerprints: {} } } },
       nowMs,
     });
     assert.equal(evalHeavy.actions.length, 1);
@@ -5884,7 +5885,7 @@ test('2.27.2 excludes Icebox/P3 from dispatchable backlog (triggering empty-brai
       openIssues: [
         { number: 8400, state: 'OPEN', labels: [{ name: 'line:esign' }, { name: 'Icebox' }, { name: 'priority:P3' }], updatedAt: '2026-12-14T06:00:00Z', comments: [] },
       ],
-      prevState: { poStates: { [cid]: { lastNonIdleAtMs: thirtyMinAgo - 10 * 60_000, emptyBrainstormSentAtMs: 0, wakePromptVersion: 8, issueFingerprints: {} } } },
+      prevState: { poStates: { [cid]: { lastNonIdleAtMs: thirtyMinAgo - 10 * 60_000, emptyBrainstormSentAtMs: 0, wakePromptVersion: WAKE_PROMPT_VERSION, issueFingerprints: {} } } },
       nowMs,
     });
     assert.equal(evalLean.actions.length, 1);
@@ -6815,4 +6816,170 @@ test('2.29.3 agy-gatekeeper pins --as-user --model on restart, detects legacy mo
   }
 
   assert.match(read('README.md'), /### Upgrading to 2\.29\.3/);
+});
+
+test('2.29.4 escalates dodged empty-brainstorm wakes (override quiet-turn) and polls pending Production verify from check-in', () => {
+  assert.equal(WAKE_PROMPT_VERSION, 9);
+  const t0 = Date.parse('2026-12-19T06:15:00Z');
+  const poId = 'b37d0749-54f3-471f-8100-6fbae2602feb';
+  const cfg = {
+    repo: 'An-Nhan/AnNhan',
+    owner: 'JOY',
+    language: 'Vietnamese',
+    heartbeatDispatchableMinutes: 25,
+    heartbeatActiveMinutes: 180,
+    heartbeatIdleMinutes: 720,
+    pos: [{ title: 'Em An Workbench PO', conversationId: poId, label: 'line:workbench' }],
+  };
+
+  // 1) Upgrading WAKE_PROMPT_VERSION v8 -> v9 resets stale emptyBrainstormSentAtMs so an idle active PO wakes
+  //    with EMPTY-LINE BRAINSTORM REQUIRED and WITHOUT the quiet-turn escape hatch.
+  const upgraded = evaluateGatekeeper({
+    config: cfg,
+    poInspections: new Map([['Em An Workbench PO', {
+      po: { conversationId: poId, lastPlannerMs: t0, lastActivityMs: t0, isRunning: false, consecutiveUnansweredWakes: 0 },
+      subSessions: [],
+    }]]),
+    restartTimes: {},
+    openPrs: [],
+    openIssues: [],
+    prevState: {
+      poStates: {
+        [poId]: {
+          prFingerprints: {},
+          issueFingerprints: {},
+          lastNonIdleAtMs: t0 - 30 * 60_000,
+          emptyBrainstormSentAtMs: t0 - 5 * 60_000,
+          wakePromptVersion: 8,
+        },
+      },
+    },
+    nowMs: t0 + 30 * 60_000,
+  });
+  assert.equal(upgraded.actions.length, 1);
+  assert.match(upgraded.actions[0].reasons[0], /^safety-heartbeat \(empty-brainstorm,/);
+  assert.match(upgraded.actions[0].message, /EMPTY-LINE BRAINSTORM REQUIRED/);
+  assert.doesNotMatch(upgraded.actions[0].message, /if nothing new for JOY after checking, end with one concrete status line/);
+  assert.equal(upgraded.nextPoStates[poId].emptyBrainstormAttempts, 1);
+
+  // 2) inspectConversation detects dodged quiet "⏳ 0/5" reply (no ask_question) vs real ask_question / Q&A recap.
+  const dir = mkdtempSync(join(tmpdir(), 'cc-po-v2294-'));
+  try {
+    const brainDir = join(dir, 'brain');
+    const logDir = join(brainDir, poId, '.system_generated', 'logs');
+    mkdirSync(logDir, { recursive: true });
+    const tPath = join(logDir, 'transcript.jsonl');
+
+    writeFileSync(tPath, [
+      JSON.stringify({ step_index: 1, type: 'SYSTEM_MESSAGE', status: 'DONE', created_at: new Date(t0 + 30 * 60_000).toISOString(), content: 'Gatekeeper wake at ... (reasons: safety-heartbeat (empty-brainstorm, 30m)).' }),
+      JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: new Date(t0 + 31 * 60_000).toISOString(), content: '⏳ 0/5 · Backlog kỹ thuật sạch 100% sau r1–r4.' }),
+    ].join('\n') + '\n', 'utf8');
+    const dodgedInsp = inspectConversation(brainDir, poId, t0 + 85 * 60_000, { readTurnStatus: false });
+    assert.equal(dodgedInsp.lastTurnEndedQuietZeroSlot, true);
+
+    // Attempt #2 escalates at +50m after dodged attempt #1.
+    const retry2 = evaluateGatekeeper({
+      config: cfg,
+      poInspections: new Map([['Em An Workbench PO', { po: dodgedInsp, subSessions: [] }]]),
+      restartTimes: {},
+      openPrs: [],
+      openIssues: [],
+      prevState: { poStates: upgraded.nextPoStates },
+      nowMs: t0 + 85 * 60_000,
+    });
+    assert.equal(retry2.actions.length, 1);
+    assert.match(retry2.actions[0].reasons[0], /^safety-heartbeat \(empty-brainstorm,/);
+    assert.match(retry2.actions[0].message, /ESCALATION \(empty-brainstorm attempt #2\/3/);
+    assert.equal(retry2.nextPoStates[poId].emptyBrainstormAttempts, 2);
+
+    // Attempt #3 escalates at +100m after dodged attempt #2, then stops (drops to 720m idle).
+    const dodged2 = { ...dodgedInsp, lastPlannerMs: t0 + 86 * 60_000, lastActivityMs: t0 + 86 * 60_000 };
+    const retry3 = evaluateGatekeeper({
+      config: cfg,
+      poInspections: new Map([['Em An Workbench PO', { po: dodged2, subSessions: [] }]]),
+      restartTimes: {},
+      openPrs: [],
+      openIssues: [],
+      prevState: { poStates: retry2.nextPoStates },
+      nowMs: t0 + 190 * 60_000,
+    });
+    assert.equal(retry3.actions.length, 1);
+    assert.match(retry3.actions[0].message, /ESCALATION \(empty-brainstorm attempt #3\/3/);
+    assert.equal(retry3.nextPoStates[poId].emptyBrainstormAttempts, 3);
+
+    const after3 = evaluateSignals({
+      po: { title: 'Em An Workbench PO', label: 'line:workbench' },
+      session: { ...dodgedInsp, lastPlannerMs: t0 + 191 * 60_000, lastActivityMs: t0 + 191 * 60_000 },
+      openPrs: [],
+      openIssues: [],
+      prevPoState: retry3.nextPoStates[poId],
+      config: cfg,
+      nowMs: t0 + 350 * 60_000,
+    });
+    assert.equal(after3.shouldWake, false, 'after 3 brainstorm attempts, drops to 720m idle');
+
+    // When PO actually calls ask_question or posts Q&A recap, lastTurnEndedQuietZeroSlot is false.
+    writeFileSync(tPath, [
+      JSON.stringify({ step_index: 1, type: 'SYSTEM_MESSAGE', status: 'DONE', created_at: new Date(t0 + 30 * 60_000).toISOString(), content: 'Gatekeeper wake' }),
+      JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: new Date(t0 + 31 * 60_000).toISOString(), tool_calls: [{ name: 'ask_question', args: {} }], content: '' }),
+      JSON.stringify({ step_index: 3, type: 'GENERIC', status: 'DONE', created_at: new Date(t0 + 32 * 60_000).toISOString(), content: 'A1: Option 1' }),
+      JSON.stringify({ step_index: 4, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: new Date(t0 + 33 * 60_000).toISOString(), content: '📌 ĐÃ HỎI: ...\n✅ ANH CHỌN: ...' }),
+    ].join('\n') + '\n', 'utf8');
+    const askedInsp = inspectConversation(brainDir, poId, t0 + 85 * 60_000, { readTurnStatus: false });
+    assert.equal(askedInsp.lastTurnEndedQuietZeroSlot, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 3) hasPendingProdVerifyCheckIn matches promoted-to-main awaiting deploy verify and ignores dev/completed sections.
+  assert.equal(
+    hasPendingProdVerifyCheckIn('# eSign PO\n## Status Summary: Maintenance Mode\n- **Promoted to `main` (awaiting next `v0.3.78` backend `pilot` deploy tag before posting `done:` / `Done`):**\n'),
+    true,
+  );
+  assert.equal(
+    hasPendingProdVerifyCheckIn('# DOSafe PO\n- **Merged on `dev` (`Testing`, Awaiting Production Deploy):**\n'),
+    false,
+  );
+  assert.equal(
+    hasPendingProdVerifyCheckIn('# eSign PO\n## Completed Releases\n- Promoted to `main` (awaiting next v0.3.78 deploy before posting `done:`)\n'),
+    false,
+  );
+
+  // 4) Maintenance Mode PO with hasPendingProdVerify wakes at 30m in awaiting-prod-verify, and sleeps once cleared.
+  const esignId = 'd7c5bf8c-bf24-4ebe-ad25-8fa82aa5dbdd';
+  const maintVerify = evaluateGatekeeper({
+    config: {
+      repo: 'DOS/Ludy',
+      owner: 'JOY',
+      language: 'Vietnamese',
+      heartbeatDispatchableMinutes: 25,
+      heartbeatActiveMinutes: 180,
+      heartbeatIdleMinutes: 720,
+      pos: [{ title: 'eSign Product Owner', conversationId: esignId, label: 'line:esign' }],
+    },
+    poInspections: new Map([['eSign Product Owner', {
+      po: { conversationId: esignId, lastPlannerMs: t0, lastActivityMs: t0, isRunning: false, isMaintenance: true, hasPendingProdVerify: true },
+      subSessions: [],
+    }]]),
+    restartTimes: {},
+    openPrs: [],
+    openIssues: [],
+    prevState: { poStates: { [esignId]: { prFingerprints: {}, issueFingerprints: {}, wakePromptVersion: WAKE_PROMPT_VERSION } } },
+    nowMs: t0 + 35 * 60_000,
+  });
+  assert.equal(maintVerify.actions.length, 1);
+  assert.match(maintVerify.actions[0].reasons[0], /^safety-heartbeat \(awaiting-prod-verify, 35m\)$/);
+  assert.match(maintVerify.actions[0].message, /Check-in lists promoted main work awaiting live Production deploy verification/);
+
+  const maintCleared = evaluateSignals({
+    po: { title: 'eSign Product Owner', label: 'line:esign' },
+    session: { conversationId: esignId, lastPlannerMs: t0, lastActivityMs: t0, isRunning: false, isMaintenance: true, hasPendingProdVerify: false },
+    openPrs: [],
+    openIssues: [],
+    prevPoState: { prFingerprints: {}, issueFingerprints: {}, wakePromptVersion: WAKE_PROMPT_VERSION },
+    config: { repo: 'DOS/Ludy', heartbeatDispatchableMinutes: 25, heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
+    nowMs: t0 + 35 * 60_000,
+  });
+  assert.equal(maintCleared.shouldWake, false);
+  assert.match(read('README.md'), /### Upgrading to 2\.29\.4/);
 });

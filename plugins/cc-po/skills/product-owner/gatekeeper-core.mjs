@@ -23,7 +23,7 @@ export const DEFAULT_DEBOUNCE_MS = 90_000;
 export const DEFAULT_STALE_RUNNING_MS = 15 * 60_000;
 export const DEFAULT_LOCK_TTL_MS = 120_000;
 export const DEFAULT_HIGH_CONTEXT_TOKENS = 200_000;
-export const WAKE_PROMPT_VERSION = 8;
+export const WAKE_PROMPT_VERSION = 9;
 
 const FAIL_CONCLUSIONS = new Set([
   'FAILURE',
@@ -43,6 +43,8 @@ const DEFERRED_ISSUE_LABEL_RE = /^(?:icebox|status:icebox|priority:p3|p3)$/i;
 const LINE_LABEL_RE = /^line:/i;
 const PAUSED_CHECKIN_RE = /(?:^|\n)\s*(?:#{1,3}\s*)?(?:STATE|Status)\s*:\s*PAUSED\b/i;
 const MAINTENANCE_CHECKIN_RE = /(?:^|\n)\s*(?:#{1,3}\s*)?(?:STATE|Status(?:\s+Summary)?)\s*:\s*(?:MAINTENANCE(?:\s+MODE)?|CHẾ\s+ĐỘ\s+BẢO\s+TRÌ|BẢO\s+TRÌ)(?=\s|$|[(\[,;.\-—])/i;
+const PENDING_PROD_VERIFY_IGNORE_RE = /\b(?:merged\s+on\s+`?dev`?|on\s+`?dev`?\s*\(|ready[-_ ]?for[-_ ]?prod)\b/i;
+const PENDING_PROD_VERIFY_CHECKIN_RE = /(?:promoted\s+to\s+`?main`?[^\n]{0,80}(?:awaiting|pending|verify|before\s+posting\s+`?done:`?)|before\s+posting\s+`?done:`?|pending\s+prod(?:uction)?\s+verif|awaiting\s+(?:next\s+)?(?:v\d|pilot|backend|live|production\s+(?:deploy|verif|tag))|chờ\s+(?:đợt\s+)?(?:gắn\s+tag|xác\s+minh\s+(?:live|Production)|backend\s+deploy))/i;
 const HANDOFF_COMMENT_RE = /(?:^|\n)\s*handoff\s*:/i;
 const CLAIM_OR_CHECKPOINT_RE = /(?:^|\n)\s*(?:claim|checkpoint)\s*:/i;
 const RELEASE_OR_DONE_RE = /(?:^|\n)\s*(?:release|handoff|done)\s*:/i;
@@ -119,6 +121,22 @@ export function isPausedCheckIn(text) {
 
 export function isMaintenanceCheckIn(text) {
   return typeof text === 'string' && MAINTENANCE_CHECKIN_RE.test(text);
+}
+
+export function hasPendingProdVerifyCheckIn(checkInText) {
+  if (typeof checkInText !== 'string' || !checkInText) return false;
+  let inInactiveSection = false;
+  for (const rawLine of checkInText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (/^#{1,4}\s+/.test(line)) {
+      inInactiveSection = INACTIVE_CHECKIN_SECTION_RE.test(line);
+      continue;
+    }
+    if (inInactiveSection || !line) continue;
+    if (PENDING_PROD_VERIFY_IGNORE_RE.test(line)) continue;
+    if (PENDING_PROD_VERIFY_CHECKIN_RE.test(line)) return true;
+  }
+  return false;
 }
 
 export function collectUniquePoLabels(pos) {
@@ -669,6 +687,7 @@ export function evaluateSignals({
   const poHasError = Boolean(session.hasError || poIsQuotaOrError);
   const poIsPaused = Boolean(po?.paused || session?.isPaused);
   const poIsMaintenance = Boolean(po?.maintenance || session?.isMaintenance);
+  const hasPendingProdVerify = Boolean(po?.pendingProdVerify || session?.hasPendingProdVerify);
   const restartAfterActivityEarly = latestRestartMs > 0 && latestRestartMs > lastPlannerMs;
 
   // When a PO is actively blocked on an unanswered ask_question popup, Antigravity queues
@@ -698,6 +717,7 @@ export function evaluateSignals({
       hasError: poHasError,
       isPaused: poIsPaused,
       isMaintenance: poIsMaintenance,
+      hasPendingProdVerify,
       nextPoState: preservedState,
     };
   }
@@ -755,6 +775,7 @@ export function evaluateSignals({
         hasError: poHasError,
         isPaused: poIsPaused,
         isMaintenance: poIsMaintenance,
+        hasPendingProdVerify,
         nextPoState: preservedState,
       };
     }
@@ -1200,9 +1221,10 @@ export function evaluateSignals({
   // 5 tiers:
   //   - backlog (0 healthy PRs, 0 subagents, >=1 dispatchable issue or stalled PR): 25m -> 50m -> 100m -> 360m
   //   - active (healthy open PRs or active subagents): 180m
-  //   - empty-brainstorm (one-shot 25m nudge after a line transitions to 0 PRs / 0 dispatchable / 0 ready-for-prod work without a popup; skips PAUSED & Maintenance Mode lines)
+  //   - empty-brainstorm (25m nudge after a line transitions to 0 PRs / 0 dispatchable / 0 ready-for-prod work without a popup; retries 50m -> 100m up to 3x if dodged with a quiet "⏳ 0/N" no-op; skips PAUSED & Maintenance Mode lines)
+  //   - awaiting-prod-verify (30m nudge when check-in lists promoted main work awaiting live Production deploy verification before done:, even in Maintenance Mode)
   //   - awaiting-prod (0 active work, >=1 open ready-for-prod issue): capped at active heartbeat (180m) instead of 720m
-  //   - idle (truly empty after one-shot brainstorm, or paused): 720m
+  //   - idle (truly empty after brainstorm, or paused): 720m
   const idleMs = nowMs - lastPlannerMs;
   const heartbeatIdleMs = nowMs - Math.max(lastPlannerMs, prevSentAtMs);
   let nextIdleBacklogWakes = 0;
@@ -1211,6 +1233,9 @@ export function evaluateSignals({
   let nextEmptyBrainstormSentAtMs = typeof prevPoState?.emptyBrainstormSentAtMs === 'number'
     ? prevPoState.emptyBrainstormSentAtMs
     : 0;
+  let nextEmptyBrainstormAttempts = Number.isInteger(prevPoState?.emptyBrainstormAttempts)
+    ? prevPoState.emptyBrainstormAttempts
+    : (nextEmptyBrainstormSentAtMs > 0 ? 1 : 0);
   if (!useMultiSignal) {
     if (idleMs >= activeWindowMs) {
       reasons.push(`quiet for ${Math.floor(idleMs / 60_000)} minutes`);
@@ -1254,14 +1279,26 @@ export function evaluateSignals({
     nextIdleBacklogWakes = prevIdleBacklogWakes;
     nextIdleBacklogSig = backlogSig;
 
-    if (hasWorkInFlight || hasDispatchableBacklog || hasReadyForProd) {
-      nextLastNonIdleAtMs = nowMs;
-      nextEmptyBrainstormSentAtMs = 0;
-    }
-
     const upgradedFromOlderPrompt = typeof prevPoState?.wakePromptVersion === 'number'
       && prevPoState.wakePromptVersion > 0
       && prevPoState.wakePromptVersion < WAKE_PROMPT_VERSION;
+    if (upgradedFromOlderPrompt) {
+      nextEmptyBrainstormSentAtMs = 0;
+      nextEmptyBrainstormAttempts = 0;
+    }
+
+    if (hasWorkInFlight || hasDispatchableBacklog || hasReadyForProd) {
+      nextLastNonIdleAtMs = nowMs;
+      nextEmptyBrainstormSentAtMs = 0;
+      nextEmptyBrainstormAttempts = 0;
+    }
+
+    const emptyBrainstormDodged = Boolean(
+      nextEmptyBrainstormSentAtMs > 0
+      && nextEmptyBrainstormAttempts < 3
+      && lastPlannerMs > nextEmptyBrainstormSentAtMs
+      && session?.lastTurnEndedQuietZeroSlot === true,
+    );
     const emptyBrainstormEligible = Boolean(
       config?.emptyLineBrainstorm !== false
       && !poIsPaused
@@ -1269,9 +1306,10 @@ export function evaluateSignals({
       && !hasWorkInFlight
       && !hasDispatchableBacklog
       && (!hasReadyForProd || upgradedFromOlderPrompt)
+      && !hasPendingProdVerify
       && prevPoState
       && (nextLastNonIdleAtMs > 0 || upgradedFromOlderPrompt)
-      && !(nextEmptyBrainstormSentAtMs > 0),
+      && (nextEmptyBrainstormSentAtMs === 0 || emptyBrainstormDodged),
     );
 
     let mode = 'idle';
@@ -1290,9 +1328,13 @@ export function evaluateSignals({
         const stepFactor = 2 ** Math.min(2, prevIdleBacklogWakes);
         thresholdMin = Math.min(Math.max(hbDispatchMin, hbActiveMin), hbDispatchMin * stepFactor);
       }
+    } else if (hasPendingProdVerify) {
+      mode = 'awaiting-prod-verify';
+      thresholdMin = Math.min(hbActiveMin, Math.max(hbDispatchMin, 30));
     } else if (emptyBrainstormEligible) {
       mode = 'empty-brainstorm';
-      thresholdMin = hbDispatchMin;
+      const attemptStep = 2 ** Math.min(2, nextEmptyBrainstormAttempts);
+      thresholdMin = Math.min(Math.max(hbDispatchMin, hbActiveMin), hbDispatchMin * attemptStep);
     } else if (readyForProdIssueNumbers.length > 0) {
       mode = 'awaiting-prod';
       thresholdMin = Math.min(hbIdleMin, hbActiveMin);
@@ -1314,7 +1356,9 @@ export function evaluateSignals({
       if (mode === 'backlog') {
         nextIdleBacklogWakes = prevIdleBacklogWakes + 1;
       } else if (mode === 'empty-brainstorm') {
+        signals.safetyHeartbeat.attempt = nextEmptyBrainstormAttempts + 1;
         nextEmptyBrainstormSentAtMs = nowMs;
+        nextEmptyBrainstormAttempts += 1;
       }
     }
   }
@@ -1346,6 +1390,7 @@ export function evaluateSignals({
     idleBacklogSig: nextIdleBacklogSig,
     lastNonIdleAtMs: nextLastNonIdleAtMs,
     emptyBrainstormSentAtMs: nextEmptyBrainstormSentAtMs,
+    emptyBrainstormAttempts: nextEmptyBrainstormAttempts,
     wakePromptVersion: WAKE_PROMPT_VERSION,
     lastEvaluatedAtMs: nowMs,
   };
@@ -1374,6 +1419,7 @@ export function evaluateSignals({
     modelDrift: hasModelDrift,
     isPaused: poIsPaused,
     isMaintenance: poIsMaintenance,
+    hasPendingProdVerify,
     nextPoState,
   };
 
