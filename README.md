@@ -1446,6 +1446,13 @@ Antigravity.
   - Previously, `empty-brainstorm` fired its one-shot 25-minute nudge while a line still had open `ready-for-prod` issues awaiting Production, consuming `emptyBrainstormSentAtMs` prematurely so the line dropped to 12-hour `idle` after Production actually shipped. `hasReadyForProd` now keeps the line in `awaiting-prod` with `emptyBrainstormSentAtMs = 0`, so active lines cleanly trigger `empty-brainstorm` 25 minutes after Production closes their `ready-for-prod` issues.
   - Added `isMaintenanceCheckIn()` recognizing `Status: Maintenance Mode`, `Status Summary: Maintenance Mode`, and `Chế độ Bảo trì` in PO check-in files: Maintenance Mode lines suppress `empty-brainstorm` (and omit the brainstorm prompt on idle heartbeats) while still waking on `prod-release-shipped`, `awaiting-prod`, PR changes, bug issues, and owner replies.
 
+### Upgrading to 2.29.3
+
+- **Prevent post-restart & recovery model downgrades to `gemini-3.1-pro-low` (`agy-gatekeeper.mjs`, `gatekeeper-core.mjs`):**
+  - When Antigravity restarts, open PO conversations lose their in-memory model and silently downgrade to `gemini-3.1-pro-low` if woken with a plain `SYSTEM_MESSAGE` (`agentapi send-message` without `--as-user --model`). `resolvePreferredWakeModel()` now resolves a validated non-legacy exact model ID (`poConfig.fallbackModel || config.recoveryFallbackModel || 'gemini-4-neon-high'`, normalizing `gemini-3.*`, `gemini-4-hydrogen-*`, `flash`, `pro`, and `inherit` to `gemini-4-neon-high`).
+  - `resolveRecoverySendOptions()` now attaches `--as-user --model=<preferredModel>` on `restart` wakes, `modelDrift` wakes, 0-tool bare-dash pattern-breaker wakes, and `quota-recovery-probe` error/unanswered wakes (eliminating all `model: ''` recovery paths).
+  - `inspectConversation()` inspects the latest `PLANNER_RESPONSE` model from `transcript.jsonl` to detect `modelDrift` with zero extra I/O, and `evaluateSignals()` fires `model-drift-recovery` once per drifted step (guarded by `lastModelDriftKey` + a 120-minute cooldown `DEFAULT_MODEL_DRIFT_COOLDOWN_MINUTES`) so even idle drifted POs snap back cleanly without looping.
+
 ## License
 
 [MIT](LICENSE)

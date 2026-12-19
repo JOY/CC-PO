@@ -11,6 +11,7 @@ export const DEFAULT_HEARTBEAT_ACTIVE_MINUTES = 180;
 export const DEFAULT_HEARTBEAT_IDLE_MINUTES = 720;
 export const DEFAULT_SUBAGENT_STALL_MINUTES = 30;
 export const DEFAULT_SUBAGENT_COOLDOWN_MINUTES = 120;
+export const DEFAULT_MODEL_DRIFT_COOLDOWN_MINUTES = 120;
 export const DEFAULT_ISSUE_COOLDOWN_MINUTES = 30;
 export const DEFAULT_SUB_SESSIONS_NORMAL = 3;
 export const DEFAULT_BACKOFF_BASE_MINUTES = 60;
@@ -1150,6 +1151,50 @@ export function evaluateSignals({
     };
   }
 
+  // Signal 5c: model-drift-recovery.
+  // Snaps an idle PO whose latest PLANNER_RESPONSE drifted onto a legacy/disallowed model
+  // (e.g. gemini-3.1-pro-low or gemini-4-hydrogen-*) back to the preferred model once per
+  // drifted step, with a cooldown guard so a persistent server-side downgrade can never loop.
+  const hasModelDrift = Boolean(session.modelDrift);
+  const driftStepToken = Number.isInteger(session.lastModelStepIndex)
+    ? String(session.lastModelStepIndex)
+    : String(lastPlannerMs);
+  const currentDriftKey = hasModelDrift
+    ? `${session.lastModel || 'unknown'}@${driftStepToken}`
+    : '';
+  const prevDriftKey = typeof prevPoState?.lastModelDriftKey === 'string'
+    ? prevPoState.lastModelDriftKey
+    : '';
+  const prevDriftAtMs = typeof prevPoState?.lastModelDriftRecoveryAtMs === 'number'
+    ? prevPoState.lastModelDriftRecoveryAtMs
+    : 0;
+  const modelDriftCooldownMin = positiveInt(
+    config?.modelDriftCooldownMinutes,
+    DEFAULT_MODEL_DRIFT_COOLDOWN_MINUTES,
+  );
+  const modelDriftCooldownMs = modelDriftCooldownMin * 60_000;
+  let nextModelDriftKey = hasModelDrift ? prevDriftKey : '';
+  let nextModelDriftRecoveryAtMs = hasModelDrift ? prevDriftAtMs : 0;
+  const sameDriftedStep = Boolean(currentDriftKey && prevDriftKey === currentDriftKey);
+  const driftCooldownActive = prevDriftAtMs > 0
+    && (nowMs - prevDriftAtMs) >= 0
+    && (nowMs - prevDriftAtMs) < modelDriftCooldownMs;
+  if (
+    hasModelDrift
+    && !poIsPaused
+    && config?.modelDriftRecovery !== false
+    && !restartAfterActivity
+    && !sameDriftedStep
+    && !driftCooldownActive
+  ) {
+    reasons.push('model-drift-recovery');
+    signals.modelDriftRecovery = {
+      lastModel: session.lastModel || 'unknown',
+      lastModelStepIndex: Number.isInteger(session.lastModelStepIndex) ? session.lastModelStepIndex : null,
+      driftKey: currentDriftKey,
+    };
+  }
+
   // Signal 6: safety-heartbeat (replaces legacy quiet in multi-signal mode).
   // Gate on max(lastPlannerMs, prevSentAtMs) so a queued wake can never re-fire safety-heartbeat every 10m.
   // 5 tiers:
@@ -1279,6 +1324,13 @@ export function evaluateSignals({
     if (s.conversationId) nextSubAlerts[s.conversationId] = nowMs;
   }
 
+  // Any wake on a drifted PO attaches --as-user --model=<preferred>, so record the
+  // recovery attempt for this step/timestamp to prevent immediate follow-up loops.
+  if (hasModelDrift && reasons.length > 0) {
+    nextModelDriftKey = currentDriftKey;
+    nextModelDriftRecoveryAtMs = nowMs;
+  }
+
   const nextPoState = {
     ...preservedState,
     prFingerprints: validOpenPrs !== null ? currentPrFingerprints : (preservedState.prFingerprints ?? {}),
@@ -1288,6 +1340,8 @@ export function evaluateSignals({
     subagentAlertedAt: nextSubAlerts,
     issueAlertedAt: nextIssueAlerts,
     subagentQuotaProbe: nextSubQuotaProbe,
+    lastModelDriftKey: nextModelDriftKey,
+    lastModelDriftRecoveryAtMs: nextModelDriftRecoveryAtMs,
     idleBacklogWakes: nextIdleBacklogWakes,
     idleBacklogSig: nextIdleBacklogSig,
     lastNonIdleAtMs: nextLastNonIdleAtMs,
@@ -1316,6 +1370,8 @@ export function evaluateSignals({
     shouldAlertWaitingForUser: false,
     lastTurnStatus,
     hasError: poHasError,
+    lastModel: session.lastModel ?? null,
+    modelDrift: hasModelDrift,
     isPaused: poIsPaused,
     isMaintenance: poIsMaintenance,
     nextPoState,

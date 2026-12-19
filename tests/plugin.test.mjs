@@ -19,6 +19,7 @@ import {
   evaluateSignals,
   DEFAULT_HEARTBEAT_DISPATCHABLE_MINUTES,
   DEFAULT_HIGH_CONTEXT_TOKENS,
+  DEFAULT_MODEL_DRIFT_COOLDOWN_MINUTES,
   extractIssueLabelsFromFingerprint,
   extractTrackedPrNumbers,
   isMaintenanceCheckIn,
@@ -34,6 +35,7 @@ import {
   DEFAULT_AGY_SUB_SESSIONS_NORMAL,
   DEFAULT_GH_ISSUE_CACHE_TTL_MS,
   DEFAULT_GH_PR_CACHE_TTL_MS,
+  DEFAULT_RECOVERY_FALLBACK_MODEL,
   defaultQueryOpenIssues,
   defaultQueryOpenPrs,
   defaultQueryProductionRefSha,
@@ -41,6 +43,7 @@ import {
   expandHome,
   extractActiveCheckInIds,
   inspectConversation,
+  isDisallowedWakeModel,
   isGatekeeperWakeText,
   pickAppStartTime,
   queryCompactOpenPrsGraphql,
@@ -50,6 +53,7 @@ import {
   resolveBrainDir,
   resolveMacAppBundleId,
   resolvePoConversationId,
+  resolvePreferredWakeModel,
   resolveRecoverySendOptions,
   runGatekeeper,
   writeSharedGhCache,
@@ -841,9 +845,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.29.2 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.29.2');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.29.2');
+test('the version is 2.29.3 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.29.3');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.29.3');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -5019,7 +5023,7 @@ test('2.22.0 Claude PreToolUse/PermissionDenied hooks, agy-gatekeeper --as-user 
 
     assert.deepEqual(
       resolveRecoverySendOptions({ reasons: ['quota-recovery-probe'], lastTurnStatus: 'error', consecutiveUnansweredWakes: 1 }, {}, {}),
-      { asUser: true, model: '' },
+      { asUser: true, model: 'gemini-4-neon-high' },
     );
     assert.deepEqual(
       resolveRecoverySendOptions(
@@ -5055,11 +5059,11 @@ test('2.22.1 --as-user unlocks unanswered status=ok probes and run-node-hook.sh 
   // 1) Gateway PO scenario: Error Unknown crash left turn-status="ok", 1+ unanswered wakes -> MUST send --as-user.
   assert.deepEqual(
     resolveRecoverySendOptions({ reasons: ['quota-recovery-probe'], lastTurnStatus: 'ok', consecutiveUnansweredWakes: 1 }, {}, {}),
-    { asUser: true, model: '' },
+    { asUser: true, model: 'gemini-4-neon-high' },
   );
   assert.deepEqual(
     resolveRecoverySendOptions({ reasons: ['quota-recovery-probe'], lastTurnStatus: null, consecutiveUnansweredWakes: 7 }, {}, {}),
-    { asUser: true, model: '' },
+    { asUser: true, model: 'gemini-4-neon-high' },
   );
   // Quota probe with 0 unanswered wakes (e.g. subagent-only quota) stays standard SYSTEM_MESSAGE.
   assert.deepEqual(
@@ -5733,10 +5737,10 @@ test('2.27.1 detects 0-tool bare-dash wake collapse and breaks loop automaticall
     assert.equal(evalOut.actions[0].consecutiveZeroToolWakes, 2);
     assert.match(evalOut.actions[0].message, /PATTERN-BREAKER: your previous 2 gatekeeper wake\(s\) ended with 0 tool calls/);
 
-    // 3) resolveRecoverySendOptions escalates to --as-user on ANY trigger when consecutiveZeroToolWakes >= 1.
+    // 3) resolveRecoverySendOptions escalates to --as-user --model=<preferred> on ANY trigger when consecutiveZeroToolWakes >= 1.
     assert.deepEqual(
       resolveRecoverySendOptions({ reasons: ['pr-state-changed'], consecutiveZeroToolWakes: 2, lastTurnStatus: 'ok' }, {}, {}),
-      { asUser: true, model: '' },
+      { asUser: true, model: 'gemini-4-neon-high' },
     );
     assert.deepEqual(
       resolveRecoverySendOptions({ reasons: ['pr-state-changed'], consecutiveZeroToolWakes: 2, lastTurnStatus: 'ok' }, {}, { recoveryAsUserOnError: false }),
@@ -6581,4 +6585,234 @@ test('2.29.2 defers empty-brainstorm while ready-for-prod issues are open, trigg
   assert.equal(maintProdShipped.shouldWake, true, 'Maintenance Mode PO must STILL wake on prod-release-shipped');
   assert.ok(maintProdShipped.reasons.includes('prod-release-shipped'));
   assert.match(read('README.md'), /### Upgrading to 2\.29\.2/);
+});
+
+test('2.29.3 agy-gatekeeper pins --as-user --model on restart, detects legacy model drift, recovers idle drifted POs without looping, and stops passing empty model on error/zero-tool wakes', () => {
+  assert.equal(DEFAULT_RECOVERY_FALLBACK_MODEL, 'gemini-4-neon-high');
+  assert.equal(DEFAULT_MODEL_DRIFT_COOLDOWN_MINUTES, 120);
+
+  // 1) isDisallowedWakeModel & resolvePreferredWakeModel normalize legacy Gemini 3 / Hydrogen / tier aliases.
+  for (const legacy of ['gemini-3.1-pro-low', 'gemini-3.1-pro-high', 'gemini-3-pro', 'gemini-3.0-flash', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh', 'flash', 'flash_lite', 'flash-lite', 'pro', 'inherit']) {
+    assert.equal(isDisallowedWakeModel(legacy), true, `${legacy} must be classified as disallowed/legacy`);
+    assert.equal(resolvePreferredWakeModel({ fallbackModel: legacy }, {}), 'gemini-4-neon-high');
+    assert.equal(resolvePreferredWakeModel({}, { recoveryFallbackModel: legacy }), 'gemini-4-neon-high');
+  }
+  for (const allowed of ['gemini-4-neon-high', 'gemini-4-neon-xhigh', 'gemini-4-carbon-high', 'claude-opus-4-6-high']) {
+    assert.equal(isDisallowedWakeModel(allowed), false, `${allowed} must be allowed`);
+  }
+  assert.equal(isDisallowedWakeModel(''), false);
+  assert.equal(isDisallowedWakeModel(null), false);
+  assert.equal(resolvePreferredWakeModel({}, {}), 'gemini-4-neon-high');
+  assert.equal(resolvePreferredWakeModel({ fallbackModel: 'gemini-4-neon-xhigh' }, { recoveryFallbackModel: 'gemini-4-carbon-high' }), 'gemini-4-neon-xhigh');
+  assert.equal(resolvePreferredWakeModel({ fallbackModel: 'bad model!' }, { recoveryFallbackModel: 'gemini-4-carbon-high' }), 'gemini-4-carbon-high');
+
+  // 2) resolveRecoverySendOptions attaches { asUser: true, model: preferred } across all 5 recovery cases.
+  // (a) restart wake (even when recoveryAsUserOnError is false or config has no recoveryFallbackModel)
+  assert.deepEqual(
+    resolveRecoverySendOptions({ reasons: ['restart'], lastTurnStatus: 'ok', consecutiveUnansweredWakes: 0 }, {}, { recoveryAsUserOnError: false }),
+    { asUser: true, model: 'gemini-4-neon-high' },
+  );
+  assert.deepEqual(
+    resolveRecoverySendOptions({ reasons: ['restart', 'pr-state-changed'] }, { fallbackModel: 'gemini-4-neon-xhigh' }, {}),
+    { asUser: true, model: 'gemini-4-neon-xhigh' },
+  );
+  // (b) modelDrift on any wake reason, or explicit model-drift-recovery reason
+  assert.deepEqual(
+    resolveRecoverySendOptions({ reasons: ['pr-state-changed'], modelDrift: true, lastTurnStatus: 'ok' }, {}, {}),
+    { asUser: true, model: 'gemini-4-neon-high' },
+  );
+  assert.deepEqual(
+    resolveRecoverySendOptions({ reasons: ['model-drift-recovery'], lastTurnStatus: 'ok' }, {}, { recoveryFallbackModel: 'gemini-3.1-pro-low' }),
+    { asUser: true, model: 'gemini-4-neon-high' },
+  );
+  // (c) zeroToolWakes >= 1 passes preferred model (never model: '')
+  assert.deepEqual(
+    resolveRecoverySendOptions({ reasons: ['safety-heartbeat (active, 180m)'], consecutiveZeroToolWakes: 1 }, {}, {}),
+    { asUser: true, model: 'gemini-4-neon-high' },
+  );
+  // (d) quota-recovery-probe with quota status + unanswered >= 1 defaults to gemini-4-neon-high even when config omits recoveryFallbackModel
+  assert.deepEqual(
+    resolveRecoverySendOptions({ reasons: ['quota-recovery-probe'], lastTurnStatus: 'quota', consecutiveUnansweredWakes: 1 }, {}, {}),
+    { asUser: true, model: 'gemini-4-neon-high' },
+  );
+  // (e) quota-recovery-probe with error or unanswered >= 1 passes preferred model (never model: '')
+  assert.deepEqual(
+    resolveRecoverySendOptions({ reasons: ['quota-recovery-probe'], lastTurnStatus: 'error', consecutiveUnansweredWakes: 0 }, {}, {}),
+    { asUser: true, model: 'gemini-4-neon-high' },
+  );
+  // Normal healthy wake remains plain SYSTEM_MESSAGE
+  assert.deepEqual(
+    resolveRecoverySendOptions({ reasons: ['pr-state-changed'], modelDrift: false, consecutiveZeroToolWakes: 0, lastTurnStatus: 'ok' }, {}, {}),
+    { asUser: false, model: '' },
+  );
+
+  // 3) inspectConversation detects modelDrift from latest PLANNER_RESPONSE model and runGatekeeper pins --as-user --model end-to-end.
+  const dir = mkdtempSync(join(tmpdir(), 'cc-po-2293-'));
+  try {
+    const brainDir = join(dir, 'brain');
+    const stateFile = join(dir, 'state.json');
+    const cfgPath = join(dir, 'gatekeeper.json');
+    const cid = 'aaaaaaaa-1111-4222-8333-444444444444';
+    const logsDir = join(brainDir, cid, '.system_generated', 'logs');
+    mkdirSync(logsDir, { recursive: true });
+    const tPath = join(logsDir, 'transcript.jsonl');
+
+    writeFileSync(cfgPath, JSON.stringify({
+      repo: 'DOS/Ludy',
+      owner: 'JOY',
+      language: 'Vietnamese',
+      brainDir,
+      heartbeatActiveMinutes: 180,
+      heartbeatIdleMinutes: 720,
+      pos: [{ title: 'Platform PO', conversationId: cid, label: 'line:platform' }],
+    }), 'utf8');
+
+    const writeSteps = (steps) => {
+      writeFileSync(tPath, `${steps.map((s) => JSON.stringify(s)).join('\n')}\n`, 'utf8');
+      const mtimeSec = Date.parse('2026-12-18T08:00:00Z') / 1000;
+      utimesSync(tPath, mtimeSec, mtimeSec);
+    };
+
+    // 3a) Restart wake on a healthy gemini-4-neon-high PO MUST send --as-user --model=gemini-4-neon-high so Antigravity does not fall back to gemini-3.1-pro-low.
+    writeSteps([
+      { step_index: 10, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-18T08:00:00Z', model: 'gemini-4-neon-high', content: '⏳ 1/5 · OK.' },
+    ]);
+    const inspHealthy = inspectConversation(brainDir, cid, Date.parse('2026-12-18T09:05:00Z'), { readTurnStatus: false });
+    assert.equal(inspHealthy.lastModel, 'gemini-4-neon-high');
+    assert.equal(inspHealthy.lastModelStepIndex, 10);
+    assert.equal(inspHealthy.modelDrift, false);
+
+    const restartSent = [];
+    const restartRes = runGatekeeper(cfgPath, {
+      nowMs: Date.parse('2026-12-18T09:05:00Z'),
+      stateFile,
+      readTurnStatus: false,
+      conversationClient: null,
+      getRestartTimes: () => ({ bootTime: '2026-12-18T00:00:00Z', appStartTime: '2026-12-18T09:02:00Z' }),
+      queryOpenPrs: () => [],
+      queryOpenIssues: () => [],
+      sendMessage: (id, msg, opts) => restartSent.push({ id, msg, opts }),
+    });
+    assert.equal(restartSent.length, 1);
+    assert.deepEqual(restartSent[0].opts, { asUser: true, model: 'gemini-4-neon-high' });
+    assert.match(restartRes.summary, /woke \(restart\) \[as-user:gemini-4-neon-high\]/);
+    assert.equal(restartRes.status.actions[0].recoveryMode, 'as-user:gemini-4-neon-high');
+
+    // 3b) Idle drifted PO (latest PLANNER_RESPONSE on gemini-3.1-pro-low, no restart/PRs/issues) triggers model-drift-recovery once.
+    const stateFile2 = join(dir, 'state-drift.json');
+    writeSteps([
+      { step_index: 10, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-18T08:00:00Z', model: 'gemini-4-neon-high', content: '⏳ 1/5 · OK.' },
+      { step_index: 11, type: 'SYSTEM_MESSAGE', status: 'DONE', created_at: '2026-12-18T09:02:00Z', content: 'Gatekeeper wake at 2026-12-18T09:02:00Z (reasons: restart).' },
+      { step_index: 12, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-18T09:03:00Z', model: 'gemini-3.1-pro-low', content: '⏳ 0/5 · Đã kiểm tra.' },
+    ]);
+    const inspDrifted = inspectConversation(brainDir, cid, Date.parse('2026-12-18T09:20:00Z'), { readTurnStatus: false });
+    assert.equal(inspDrifted.lastModel, 'gemini-3.1-pro-low');
+    assert.equal(inspDrifted.lastModelStepIndex, 12);
+    assert.equal(inspDrifted.modelDrift, true);
+
+    const driftSent = [];
+    const driftRes1 = runGatekeeper(cfgPath, {
+      nowMs: Date.parse('2026-12-18T09:20:00Z'),
+      stateFile: stateFile2,
+      readTurnStatus: false,
+      conversationClient: null,
+      getRestartTimes: () => ({ bootTime: '2026-12-18T00:00:00Z', appStartTime: '2026-12-18T09:02:00Z' }),
+      queryOpenPrs: () => [],
+      queryOpenIssues: () => [],
+      sendMessage: (id, msg, opts) => driftSent.push({ id, msg, opts }),
+    });
+    assert.equal(driftSent.length, 1);
+    assert.deepEqual(driftSent[0].opts, { asUser: true, model: 'gemini-4-neon-high' });
+    assert.deepEqual(driftRes1.actions[0].reasons, ['model-drift-recovery']);
+    assert.match(driftSent[0].msg, /Model drift recovery: your previous turn ran on gemini-3\.1-pro-low; this wake restores gemini-4-neon-high via --as-user --model=gemini-4-neon-high\./);
+
+    // 3c) Anti-loop guard: same drifted step_index=12 must NEVER re-fire model-drift-recovery even without backoff.
+    const savedState1 = JSON.parse(readFileSync(stateFile2, 'utf8'));
+    const sameStepEval = evaluateSignals({
+      po: { title: 'Platform PO', conversationId: cid, label: 'line:platform' },
+      session: { ...inspDrifted, consecutiveUnansweredWakes: 0 },
+      openPrs: [],
+      openIssues: [],
+      prevPoState: { ...savedState1.poStates[cid], lastSentAtMs: 0, unansweredSendsSincePlanner: 0 },
+      config: { repo: 'DOS/Ludy', heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
+      nowMs: Date.parse('2026-12-18T12:00:00Z'),
+    });
+    assert.equal(sameStepEval.shouldWake, false, 'same drifted step_index must never re-fire model-drift-recovery');
+
+    // 3d) Anti-loop guard: if the server ignores --model and replies on gemini-3.1-pro-low at a NEW step_index=14,
+    //     cooldown (120m) prevents 10-minute wake loops.
+    writeSteps([
+      { step_index: 12, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-18T09:03:00Z', model: 'gemini-3.1-pro-low', content: '⏳ 0/5 · Đã kiểm tra.' },
+      { step_index: 13, type: 'USER_INPUT', status: 'DONE', created_at: '2026-12-18T09:20:00Z', content: 'Gatekeeper wake at 2026-12-18T09:20:00Z (reasons: model-drift-recovery).' },
+      { step_index: 14, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-18T09:21:00Z', model: 'gemini-3.1-pro-low', content: '⏳ 0/5 · Still downgraded.' },
+    ]);
+    const driftRes2 = runGatekeeper(cfgPath, {
+      nowMs: Date.parse('2026-12-18T09:35:00Z'),
+      stateFile: stateFile2,
+      readTurnStatus: false,
+      conversationClient: null,
+      getRestartTimes: () => ({ bootTime: '2026-12-18T00:00:00Z', appStartTime: '2026-12-18T09:02:00Z' }),
+      queryOpenPrs: () => [],
+      queryOpenIssues: () => [],
+      sendMessage: (id, msg, opts) => driftSent.push({ id, msg, opts }),
+    });
+    assert.equal(driftSent.length, 1, 'persistent drift within cooldown must not loop wakes');
+    assert.equal(driftRes2.actions[0].skipped, 'no-reason');
+
+    // 3e) Once PO recovers to gemini-4-neon-high, state clears drift tracking so a future drift recovers immediately.
+    writeSteps([
+      { step_index: 14, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-18T09:21:00Z', model: 'gemini-3.1-pro-low', content: '⏳ 0/5 · Still downgraded.' },
+      { step_index: 15, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-18T09:40:00Z', model: 'gemini-4-neon-high', content: '⏳ 0/5 · Recovered.' },
+    ]);
+    const recoveredRes = runGatekeeper(cfgPath, {
+      nowMs: Date.parse('2026-12-18T09:50:00Z'),
+      stateFile: stateFile2,
+      readTurnStatus: false,
+      conversationClient: null,
+      getRestartTimes: () => ({ bootTime: '2026-12-18T00:00:00Z', appStartTime: '2026-12-18T09:02:00Z' }),
+      queryOpenPrs: () => [],
+      queryOpenIssues: () => [],
+      sendMessage: (id, msg, opts) => driftSent.push({ id, msg, opts }),
+    });
+    assert.equal(recoveredRes.actions[0].skipped, 'no-reason');
+    assert.equal(recoveredRes.actions[0].modelDrift, false);
+    const clearedState = JSON.parse(readFileSync(stateFile2, 'utf8'));
+    assert.equal(clearedState.poStates[cid].lastModelDriftKey, '');
+    assert.equal(clearedState.poStates[cid].lastModelDriftRecoveryAtMs, 0);
+
+    // Brand new drift later recovers immediately without waiting 120m.
+    writeSteps([
+      { step_index: 15, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-18T09:40:00Z', model: 'gemini-4-neon-high', content: '⏳ 0/5 · Recovered.' },
+      { step_index: 16, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-18T09:55:00Z', model: 'gemini-4-hydrogen-high', content: '⏳ 0/5 · Drifted again.' },
+    ]);
+    const driftRes3 = runGatekeeper(cfgPath, {
+      nowMs: Date.parse('2026-12-18T10:05:00Z'),
+      stateFile: stateFile2,
+      readTurnStatus: false,
+      conversationClient: null,
+      getRestartTimes: () => ({ bootTime: '2026-12-18T00:00:00Z', appStartTime: '2026-12-18T09:02:00Z' }),
+      queryOpenPrs: () => [],
+      queryOpenIssues: () => [],
+      sendMessage: (id, msg, opts) => driftSent.push({ id, msg, opts }),
+    });
+    assert.equal(driftSent.length, 2);
+    assert.deepEqual(driftRes3.actions[0].reasons, ['model-drift-recovery']);
+    assert.deepEqual(driftSent[1].opts, { asUser: true, model: 'gemini-4-neon-high' });
+
+    // 3f) Paused PO suppresses standalone model-drift-recovery.
+    const pausedDrift = evaluateSignals({
+      po: { title: 'Platform PO', conversationId: cid, label: 'line:platform', paused: true },
+      session: { ...inspDrifted, isPaused: true },
+      openPrs: [],
+      openIssues: [],
+      prevPoState: {},
+      config: { repo: 'DOS/Ludy', heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
+      nowMs: Date.parse('2026-12-18T09:20:00Z'),
+    });
+    assert.equal(pausedDrift.shouldWake, false, 'paused PO must not wake on standalone model-drift-recovery');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  assert.match(read('README.md'), /### Upgrading to 2\.29\.3/);
 });

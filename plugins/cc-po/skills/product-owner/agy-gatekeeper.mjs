@@ -17,7 +17,7 @@
 //     "heartbeatIdleMinutes": 720,     (optional; default 720 in multi-signal mode)
 //     "subagentStallMinutes": 30,      (optional; default 30)
 //     "debounceSeconds": 90,           (optional; default 90)
-//     "recoveryFallbackModel": "gemini-4-neon-high", (optional; exact model ID on quota recovery)
+//     "recoveryFallbackModel": "gemini-4-neon-high", (optional; exact model ID on restart, model-drift, and recovery wakes)
 //     "activeMinutes": 60,             (legacy window when multiSignal is not enabled)
 //     "pos": [
 //       { "title": "<PO session>", "conversationId": "<uuid>", "label": "line:<slug>", "checkInFile": "<path>" }
@@ -232,6 +232,8 @@ export function inspectConversation(brainDir, conversationId, nowMs = Date.now()
   let lastWakeAtMs = null;
   let lastErrorType = null;
   let lastContextTokens = 0;
+  let lastModel = null;
+  let lastModelStepIndex = null;
   let sentMessageInCurrentTurn = false;
   let askedUserPending = false;
   let pendingAskStepIndex = null;
@@ -253,6 +255,11 @@ export function inspectConversation(brainDir, conversationId, nowMs = Date.now()
     const createdMs = parseTimeMs(step.created_at);
 
     if (stepType === 'PLANNER_RESPONSE') {
+      const stepModel = typeof step.model === 'string' ? step.model.trim() : '';
+      if (stepModel) {
+        lastModel = stepModel;
+        lastModelStepIndex = Number.isInteger(step.step_index) ? step.step_index : null;
+      }
       const isErrStatus = ERROR_STEP_STATUSES.has(stepStatus);
       const hasToolCalls = Array.isArray(step.tool_calls) && step.tool_calls.length > 0;
       const hasTextContent = typeof step.content === 'string' && step.content.trim().length > 0;
@@ -401,6 +408,7 @@ export function inspectConversation(brainDir, conversationId, nowMs = Date.now()
     || WAITING_STEP_TYPES.has(lastStepType)
     || askedUserPending;
   const sentMessageToPoAfterLastTurn = sentMessageInCurrentTurn;
+  const modelDrift = Boolean(lastModel && isDisallowedWakeModel(lastModel));
 
   return {
     conversationId: id,
@@ -415,6 +423,9 @@ export function inspectConversation(brainDir, conversationId, nowMs = Date.now()
     consecutiveUnansweredWakes,
     consecutiveZeroToolWakes,
     lastContextTokens,
+    lastModel,
+    lastModelStepIndex,
+    modelDrift,
     lastWakeAtMs,
     lastErrorType,
     lastTurnStatus,
@@ -553,6 +564,12 @@ function buildWakeMessage({ po, config, evalResult, restartTimes, nowIso, useMul
     message += ` Machine boot ${restartTimes?.bootTime || 'unknown'}, app start ${restartTimes?.appStartTime || 'unknown'}. A restart stopped active processes and subagents. Tell ${owner} in ${language} on the first line that you are back and how long you were away, recreate any one-shot you had pending, and resume every subagent that had pending work.`;
   }
 
+  if (evalResult.modelDrift || evalResult.signals?.modelDriftRecovery) {
+    const driftedFrom = evalResult.lastModel || evalResult.signals?.modelDriftRecovery?.lastModel || 'a legacy model';
+    const preferred = resolvePreferredWakeModel(po, config);
+    message += ` Model drift recovery: your previous turn ran on ${driftedFrom}; this wake restores ${preferred} via --as-user --model=${preferred}.`;
+  }
+
   return message;
 }
 
@@ -610,6 +627,9 @@ export function evaluateGatekeeper({
 
     nextPoStates[stateKey] = evalResult.nextPoState;
 
+    const lastModel = inspection.po.lastModel ?? null;
+    const modelDrift = Boolean(inspection.po.modelDrift);
+
     if (!evalResult.shouldWake) {
       actions.push({
         title,
@@ -620,6 +640,8 @@ export function evaluateGatekeeper({
         shouldAlertWaitingForUser: evalResult.shouldAlertWaitingForUser,
         lastTurnStatus: evalResult.lastTurnStatus,
         hasError: evalResult.hasError,
+        lastModel,
+        modelDrift,
         isPaused: evalResult.isPaused,
         isMaintenance: evalResult.isMaintenance,
         backoffRemainingMs: evalResult.backoffRemainingMs,
@@ -632,7 +654,7 @@ export function evaluateGatekeeper({
     const message = buildWakeMessage({
       po,
       config,
-      evalResult: { ...evalResult, consecutiveZeroToolWakes, lastContextTokens },
+      evalResult: { ...evalResult, consecutiveZeroToolWakes, lastContextTokens, lastModel, modelDrift },
       restartTimes,
       nowIso,
       useMultiSignal,
@@ -650,6 +672,8 @@ export function evaluateGatekeeper({
       shouldAlertWaitingForUser: evalResult.shouldAlertWaitingForUser,
       lastTurnStatus: evalResult.lastTurnStatus,
       hasError: evalResult.hasError,
+      lastModel,
+      modelDrift,
       isPaused: evalResult.isPaused,
       isMaintenance: evalResult.isMaintenance,
       message,
@@ -1112,7 +1136,25 @@ const SEND_BACKOFF_BASE_MINUTES = 10;
 const SEND_BACKOFF_MAX_MINUTES = 60;
 const SAFE_MODEL_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 export const DEFAULT_RECOVERY_FALLBACK_MODEL = 'gemini-4-neon-high';
-const LEGACY_RECOVERY_DISALLOWED_RE = /^(?:inherit|pro|flash(?:[_-]lite)?|gemini[-_]?4[-_]?hydrogen(?:-[a-z0-9._-]+)?)$/i;
+const LEGACY_GEMINI3_MODEL_RE = /^gemini[-_]?3(?:\.\d+)?(?:-[a-z0-9._-]+)?$/i;
+const LEGACY_RECOVERY_DISALLOWED_RE = /^(?:inherit|pro|flash(?:[_-]lite)?|gemini[-_]?4[-_]?hydrogen(?:-[a-z0-9._-]+)?|gemini[-_]?3(?:\.\d+)?(?:-[a-z0-9._-]+)?)$/i;
+
+export function isDisallowedWakeModel(model) {
+  if (typeof model !== 'string') return false;
+  const trimmed = model.trim();
+  if (!trimmed) return false;
+  return LEGACY_RECOVERY_DISALLOWED_RE.test(trimmed) || LEGACY_GEMINI3_MODEL_RE.test(trimmed);
+}
+
+export function resolvePreferredWakeModel(poConfig = {}, config = {}) {
+  for (const raw of [poConfig?.fallbackModel, config?.recoveryFallbackModel]) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed || !SAFE_MODEL_ID_RE.test(trimmed)) continue;
+    return isDisallowedWakeModel(trimmed) ? DEFAULT_RECOVERY_FALLBACK_MODEL : trimmed;
+  }
+  return DEFAULT_RECOVERY_FALLBACK_MODEL;
+}
 
 export function buildSendMessageArgs(prefixArgs, conversationId, message, { asUser = false, model = '' } = {}) {
   const args = [...(Array.isArray(prefixArgs) ? prefixArgs : []), 'send-message'];
@@ -1128,34 +1170,45 @@ export function buildSendMessageArgs(prefixArgs, conversationId, message, { asUs
 }
 
 export function resolveRecoverySendOptions(action, poConfig = {}, config = {}) {
-  // Break LLM 0-tool bare-dash collapse loops by delivering the next wake as a
-  // real USER_INPUT (--as-user) turn regardless of which trigger fired.
+  const reasons = Array.isArray(action?.reasons) ? action.reasons : [];
+  const preferredModel = resolvePreferredWakeModel(poConfig, config);
+
+  // a) Post-restart recovery: Antigravity drops a conversation's in-memory model on
+  // server restart and silently downgrades plain SYSTEM_MESSAGE wakes to gemini-3.1-pro-low.
+  if (reasons.includes('restart')) {
+    return { asUser: true, model: preferredModel };
+  }
+
+  // b) Model drift recovery: auto-snap any PO whose latest PLANNER_RESPONSE drifted
+  // onto a legacy/disallowed model back to preferredModel.
+  if (action?.modelDrift === true || reasons.includes('model-drift-recovery')) {
+    return { asUser: true, model: preferredModel };
+  }
+
+  // c) Break LLM 0-tool bare-dash collapse loops by delivering the next wake as a
+  // real USER_INPUT (--as-user --model=<preferred>) turn regardless of which trigger fired.
   const zeroToolWakes = Number(action?.consecutiveZeroToolWakes) || 0;
   if (zeroToolWakes >= 1 && config?.recoveryAsUserOnError !== false) {
-    return { asUser: true, model: '' };
+    return { asUser: true, model: preferredModel };
   }
-  const isRecoveryProbe = Array.isArray(action?.reasons) && action.reasons.includes('quota-recovery-probe');
+
+  const isRecoveryProbe = reasons.includes('quota-recovery-probe');
   if (!isRecoveryProbe) return { asUser: false, model: '' };
-  const unanswered = Number(action.consecutiveUnansweredWakes) || 0;
-  if (action.lastTurnStatus === 'quota' && unanswered >= 1) {
-    const rawFallback = (typeof poConfig?.fallbackModel === 'string' && poConfig.fallbackModel.trim())
-      || (typeof config?.recoveryFallbackModel === 'string' && config.recoveryFallbackModel.trim())
-      || '';
-    if (rawFallback && SAFE_MODEL_ID_RE.test(rawFallback)) {
-      const fallbackModel = LEGACY_RECOVERY_DISALLOWED_RE.test(rawFallback)
-        ? DEFAULT_RECOVERY_FALLBACK_MODEL
-        : rawFallback;
-      return { asUser: true, model: fallbackModel };
-    }
+
+  const unanswered = Number(action?.consecutiveUnansweredWakes) || 0;
+  // d) Quota recovery probe with 1+ unanswered wakes.
+  if (action?.lastTurnStatus === 'quota' && unanswered >= 1) {
+    return { asUser: true, model: preferredModel };
   }
-  // Unlock hard-errored or silently-terminated ("Error Unknown") conversations where
+
+  // e) Unlock hard-errored or silently-terminated ("Error Unknown") conversations where
   // Antigravity queues SYSTEM_MESSAGEs until a USER_INPUT (--as-user) arrives, even if
   // the Stop hook previously recorded status="ok".
   if (
     config?.recoveryAsUserOnError !== false
-    && (action.lastTurnStatus === 'error' || unanswered >= 1)
+    && (action?.lastTurnStatus === 'error' || unanswered >= 1)
   ) {
-    return { asUser: true, model: '' };
+    return { asUser: true, model: preferredModel };
   }
   return { asUser: false, model: '' };
 }
@@ -1770,8 +1823,16 @@ export function runGatekeeper(configPath, deps = {}) {
       }
 
       const tags = action.reasons.join(' + ');
+      const poConfig = (config.pos || []).find(
+        (p) => (action.conversationId && p.conversationId === action.conversationId) || p.title === action.title,
+      ) || {};
+      const sendOptions = resolveRecoverySendOptions(action, poConfig, config);
+      if (sendOptions.asUser) {
+        action.recoveryMode = sendOptions.model ? `as-user:${sendOptions.model}` : 'as-user';
+      }
       if (dryRun) {
-        summaryParts.push(`${action.title}: would-wake (${tags})`);
+        const recoverySuffix = action.recoveryMode ? ` [${action.recoveryMode}]` : '';
+        summaryParts.push(`${action.title}: would-wake (${tags})${recoverySuffix}`);
         continue;
       }
 
@@ -1799,14 +1860,6 @@ export function runGatekeeper(configPath, deps = {}) {
         committedPoStates[stateKey] = prevForPo;
         summaryParts.push(`${action.title}: locked`);
         continue;
-      }
-
-      const poConfig = (config.pos || []).find(
-        (p) => (action.conversationId && p.conversationId === action.conversationId) || p.title === action.title,
-      ) || {};
-      const sendOptions = resolveRecoverySendOptions(action, poConfig, config);
-      if (sendOptions.asUser) {
-        action.recoveryMode = sendOptions.model ? `as-user:${sendOptions.model}` : 'as-user';
       }
 
       try {
@@ -1857,6 +1910,9 @@ export function runGatekeeper(configPath, deps = {}) {
         sendBackoff: sendBackoffTitles.has(action.title),
         locked: lockedTitles.has(action.title),
         consecutiveUnansweredWakes: action.consecutiveUnansweredWakes ?? 0,
+        lastModel: action.lastModel || null,
+        modelDrift: Boolean(action.modelDrift),
+        recoveryMode: action.recoveryMode || null,
       })),
       summary,
     };
