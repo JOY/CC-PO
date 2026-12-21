@@ -1467,6 +1467,13 @@ Antigravity.
   - Updated `SKILL.md`, `references/sprint-review.md`, `agy-gatekeeper.mjs`, and `claude-gatekeeper-eval.mjs`: when unblocked `Ready + Backlog` drops to `<= 2` (or `0`), POs now brainstorm and seed **`5–8` prioritized GitHub issues** (`Status: Backlog`, label `proposed`) on the board first, then open **ONE** batch-approval / multi-select popup listing all seeded `#issues`. After owner approval, POs strip `proposed` from approved items (dispatching `3–5` in parallel and pulling the rest continuously via Scrumban) and close rejected drafts.
   - `gatekeeper-core.mjs` now recognizes `proposed` / `status:proposed` / `backlog-seed` via `PROPOSED_ISSUE_LABEL_RE`: routes them into `proposedIssueNumbers` (excluded from `dispatchableBacklogNumbers` and `untriagedIssueNumbers` so unapproved drafts are never prematurely dispatched), surfaces existing `proposed` issues in `empty-brainstorm` wake prompts, and wakes immediately (`unblocked`) once `proposed` is stripped after approval. Bumped `WAKE_PROMPT_VERSION` to `10`.
 
+### Upgrading to 2.30.1
+
+- **Eliminate 1–2h hidden stalls across `ask_question` popups, backtick-formatted PRs, and cross-line `prLabels` review queues (`agy-gatekeeper.mjs`, `gatekeeper-core.mjs`):**
+  - `applyLiveConversationState()` and `evaluateSignals()` now preserve `waitingForUser` when Antigravity's `ConversationService` reports `RUN_STATE_RUNNING` during an unanswered `ask_question` popup — preventing `skipped: 'running'` from suppressing the `waiting-for-user` macOS notification.
+  - `extractTrackedPrNumbers()` now matches markdown-wrapped PR references (e.g. `` PR `#11173` ``, `PR [#11173]`, `PR **#11173**`) so POs tracking cross-line PRs without a `line:*` label keep live PR fingerprints and wake on comments/reviews.
+  - `evaluateSignals()` now treats cross-line `prLabels` review-queue PRs (e.g. `shared-core` on `Platform PO`) as actionable even when `mergeStateStatus === 'BLOCKED'`, and wakes on first sight whenever the PR arrived after `prevPoState.lastEvaluatedAtMs` (even if the PO answered an unrelated turn afterward).
+
 ## License
 
 [MIT](LICENSE)
