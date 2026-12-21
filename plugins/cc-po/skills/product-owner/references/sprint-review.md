@@ -14,14 +14,49 @@ are free, pull continuously in this order:
 3. Unassigned `Ready` items, then `Backlog` items — refine into `Ready`, assign
    the current sprint at hand-out, and dispatch (and cover unclaimed
    `po:<peer>` issues after `peer_po_issue_cover_wait`).
-4. When the current sprint, future sprints, and `Backlog` have no unblocked
-   work left — read `roadmap_sources` + product gaps and proactively brainstorm
-   3–5 concrete next backlog proposals with the owner via popup.
+4. When the current sprint, future sprints, and `Backlog` have `<= 2` unblocked
+   non-`proposed` items left (or `0`) — run **Batch backlog seeding** below:
+   read `roadmap_sources` + product gaps, seed `5–8` prioritized `proposed`
+   GitHub issues into `Backlog`, and proactively brainstorm 3–5 concrete next
+   backlog proposals with the owner via **one** batch-approval popup (never
+   pitch a single standalone task).
 
 Owner approval gates stay unchanged: defects, security, reliability, tech debt,
 follow-ups, and approved backlog/future-sprint items pull forward autonomously,
 while new customer-visible features, pricing changes, or unapproved roadmap
 pivots still go through the owner via popup.
+
+### Batch backlog seeding (never pitch 1 standalone task)
+
+Do **not** wait until `0` items and then interrupt the owner for one task at a
+time. Whenever unblocked, non-`proposed` `Ready + Backlog` items (excluding
+`Icebox`/`P3`, `blocked`, `owner-action`, `ready-for-prod`) drop to `<= 2`:
+
+1. **Seed `5–8` concrete GitHub Issues first:** Read `roadmap_sources`, product
+   gaps, recent audits, and competitor benchmarks. Ensure the `proposed` label
+   exists (`gh label create proposed --description "PO-proposed backlog item awaiting owner batch approval" --color "d4c5f9" --force`),
+   then create **`5–8` prioritized GitHub issues** on the board (`Status: Backlog`,
+   `line:<line>`, `priority:P1/P2`, `Size`, `area:*`, label **`proposed`**, with
+   concise Goal / Requirements / Acceptance). Never open a brainstorm popup with
+   only 1 standalone task.
+2. **Open ONE batch-approval popup:** Summarize all `5–8` seeded `#issue`
+   numbers (grouped into an immediate parallel Wave of `3–5` items + queued
+   follow-ups in `Backlog`) and call `ask_question` / `AskUserQuestion` ONCE
+   (preferring `is_multi_select: true` or batch/wave options with `(Recommended)`
+   approving the full batch/wave).
+3. **Execute continuously after owner approval:**
+   - **Approved items:** Remove the `proposed` label immediately. Move the top
+     `3–5` items to `Ready` / `In progress` and dispatch sub-sessions in
+     parallel; leave the remaining approved items in `Backlog` (without
+     `proposed`) so the PO pulls and runs them continuously via Scrumban as
+     slots free up — without interrupting the owner again until the batch runs
+     low (`<= 2` items left).
+   - **Rejected items:** Close rejected `proposed` issues cleanly
+     (`gh issue close <n> --reason "not planned" --comment "Closed per owner batch review."`).
+   - **Guardrail:** Never dispatch an issue while it still carries the
+     `proposed` label (gatekeeper also excludes `proposed` issues from
+     `dispatchableBacklogNumbers` so neither the PO nor peer POs run unapproved
+     drafts).
 
 ## Add sprints
 

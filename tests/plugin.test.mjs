@@ -846,9 +846,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.29.4 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.29.4');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.29.4');
+test('the version is 2.30.0 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.30.0');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.30.0');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -6819,7 +6819,7 @@ test('2.29.3 agy-gatekeeper pins --as-user --model on restart, detects legacy mo
 });
 
 test('2.29.4 escalates dodged empty-brainstorm wakes (override quiet-turn) and polls pending Production verify from check-in', () => {
-  assert.equal(WAKE_PROMPT_VERSION, 9);
+  assert.ok(WAKE_PROMPT_VERSION >= 9);
   const t0 = Date.parse('2026-12-19T06:15:00Z');
   const poId = 'b37d0749-54f3-471f-8100-6fbae2602feb';
   const cfg = {
@@ -6982,4 +6982,104 @@ test('2.29.4 escalates dodged empty-brainstorm wakes (override quiet-turn) and p
   });
   assert.equal(maintCleared.shouldWake, false);
   assert.match(read('README.md'), /### Upgrading to 2\.29\.4/);
+});
+
+test('2.30.0 gates proposed backlog-seed issues until owner batch approval and enforces 5-8 issue batch seeding (never 1 task)', () => {
+  assert.equal(WAKE_PROMPT_VERSION, 10);
+  const t0 = Date.parse('2026-12-21T03:30:00Z');
+  const poId = 'b37d0749-54f3-471f-8100-6fbae2602feb';
+  const cfg = {
+    repo: 'An-Nhan/AnNhan',
+    owner: 'JOY',
+    language: 'Vietnamese',
+    heartbeatDispatchableMinutes: 25,
+    heartbeatActiveMinutes: 180,
+    heartbeatIdleMinutes: 720,
+    pos: [{ title: 'Em An Workbench PO', conversationId: poId, label: 'line:workbench' }],
+  };
+
+  // 1) Open issues carrying "proposed" or "status:proposed" are routed to proposedIssueNumbers,
+  //    excluded from dispatchableBacklogNumbers & untriagedIssueNumbers, and do NOT trigger premature dispatch wakes.
+  const proposedIssues = [
+    { number: 951, state: 'OPEN', labels: [{ name: 'line:workbench' }, { name: 'priority:P1' }, { name: 'proposed' }], updatedAt: '2026-12-21T03:29:00Z', comments: [] },
+    { number: 952, state: 'OPEN', labels: [{ name: 'line:workbench' }, { name: 'priority:P2' }, { name: 'status:proposed' }], updatedAt: '2026-12-21T03:29:00Z', comments: [] },
+    { number: 953, state: 'OPEN', labels: [{ name: 'proposed' }], updatedAt: '2026-12-21T03:29:00Z', comments: [] },
+  ];
+  const gated = evaluateSignals({
+    po: { title: 'Em An Workbench PO', label: 'line:workbench' },
+    session: { conversationId: poId, lastPlannerMs: t0 - 5 * 60_000, lastActivityMs: t0 - 5 * 60_000, isRunning: false },
+    openPrs: [],
+    openIssues: proposedIssues,
+    prevPoState: { prFingerprints: {}, issueFingerprints: {}, lastNonIdleAtMs: t0 - 10 * 60_000, wakePromptVersion: WAKE_PROMPT_VERSION },
+    config: cfg,
+    nowMs: t0,
+  });
+  assert.equal(gated.shouldWake, false, 'newly seeded proposed issues must NOT trigger premature dispatch');
+  assert.deepEqual(gated.dispatchableBacklogNumbers, []);
+  assert.deepEqual(gated.proposedIssueNumbers, [952, 951]);
+  assert.deepEqual(gated.untriagedIssueNumbers, []);
+
+  // 2) Stripping "proposed" after owner approval immediately unblocks and triggers dispatchable wake.
+  const approvedIssues = [
+    { number: 951, state: 'OPEN', labels: [{ name: 'line:workbench' }, { name: 'priority:P1' }], updatedAt: '2026-12-21T03:32:00Z', comments: [] },
+    { number: 952, state: 'OPEN', labels: [{ name: 'line:workbench' }, { name: 'priority:P2' }, { name: 'status:proposed' }], updatedAt: '2026-12-21T03:29:00Z', comments: [] },
+  ];
+  const approved = evaluateSignals({
+    po: { title: 'Em An Workbench PO', label: 'line:workbench' },
+    session: { conversationId: poId, lastPlannerMs: t0 - 5 * 60_000, lastActivityMs: t0 - 5 * 60_000, isRunning: false },
+    openPrs: [],
+    openIssues: approvedIssues,
+    prevPoState: gated.nextPoState,
+    config: cfg,
+    nowMs: t0 + 5 * 60_000,
+  });
+  assert.equal(approved.shouldWake, true, 'stripping proposed after approval must immediately trigger dispatch');
+  assert.ok(approved.reasons.includes('issue-dispatchable-or-owner-reply'));
+  assert.deepEqual(approved.dispatchableBacklogNumbers, [951]);
+  assert.deepEqual(approved.proposedIssueNumbers, [952]);
+  assert.equal(approved.triggeredIssues[0]?.trigger, 'unblocked');
+
+  // 3) On empty-brainstorm, both agy-gatekeeper and claude-gatekeeper-eval enforce 5-8 issue batch seeding
+  //    (never 1 standalone task) and surface existing proposed issues awaiting batch approval.
+  const agyBrainstorm = evaluateGatekeeper({
+    config: cfg,
+    poInspections: new Map([['Em An Workbench PO', {
+      po: { conversationId: poId, lastPlannerMs: t0, lastActivityMs: t0, isRunning: false, consecutiveUnansweredWakes: 0 },
+      subSessions: [],
+    }]]),
+    restartTimes: {},
+    openPrs: [],
+    openIssues: proposedIssues.slice(0, 2),
+    prevState: { poStates: { [poId]: { prFingerprints: {}, issueFingerprints: gated.nextPoState.issueFingerprints, lastNonIdleAtMs: t0 - 10 * 60_000, emptyBrainstormSentAtMs: 0, wakePromptVersion: WAKE_PROMPT_VERSION } } },
+    nowMs: t0 + 30 * 60_000,
+  });
+  assert.equal(agyBrainstorm.actions.length, 1);
+  assert.match(agyBrainstorm.actions[0].message, /Existing proposed backlog issues awaiting owner batch approval \(2: #952, #951\)/);
+  assert.match(agyBrainstorm.actions[0].message, /seed a batch of 5-8 concrete GitHub issues on the board.*NEVER pitch just 1 standalone task/);
+
+  const claudeBrainstorm = evaluateClaudeGatekeeper({
+    repo: 'An-Nhan/AnNhan',
+    owner: 'JOY',
+    language: 'Vietnamese',
+    pos: [{ title: 'Em An Workbench PO', sessionId: 'claude-wb-1', labels: ['line:workbench'] }],
+    sessions: [{ id: 'claude-wb-1', title: 'Em An Workbench PO', isRunning: false, lastActivityAt: new Date(t0).toISOString() }],
+    openPrs: [],
+    openIssues: proposedIssues.slice(0, 2),
+    prevState: { poStates: { 'claude-wb-1': { prFingerprints: {}, issueFingerprints: gated.nextPoState.issueFingerprints, lastNonIdleAtMs: t0 - 10 * 60_000, emptyBrainstormSentAtMs: 0, wakePromptVersion: WAKE_PROMPT_VERSION } } },
+    heartbeatDispatchableMinutes: 25,
+    heartbeatActiveMinutes: 180,
+    heartbeatIdleMinutes: 720,
+    nowMs: t0 + 30 * 60_000,
+  });
+  assert.equal(claudeBrainstorm.wakeList.length, 1);
+  assert.match(claudeBrainstorm.wakeList[0].message, /Existing proposed backlog issues awaiting owner batch approval \(2: #952, #951\)/);
+  assert.match(claudeBrainstorm.wakeList[0].message, /seed a batch of 5-8 concrete GitHub issues on the board.*NEVER pitch just 1 standalone task/);
+
+  // 4) SKILL.md (<= 18 KB), sprint-review.md, and README.md document batch backlog seeding.
+  const skill = read('plugins/cc-po/skills/product-owner/SKILL.md');
+  const sprintReview = read('plugins/cc-po/skills/product-owner/references/sprint-review.md');
+  assert.ok(Buffer.byteLength(skill, 'utf8') <= 18_000, 'SKILL.md must stay <= 18 KB');
+  assert.match(skill, /seed 5–8 `proposed` `Backlog` issues \(never pitch 1 task alone\)/);
+  assert.match(sprintReview, /### Batch backlog seeding \(never pitch 1 standalone task\)/);
+  assert.match(read('README.md'), /### Upgrading to 2\.30\.0/);
 });
