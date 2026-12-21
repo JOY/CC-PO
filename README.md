@@ -1461,6 +1461,12 @@ Antigravity.
 - **Poll promoted `main` work awaiting live Production deploy verification (`hasPendingProdVerifyCheckIn`):**
   - When `main` merges and auto-closes `ready-for-prod` issues before an async backend deploy/tag finishes, POs record the pending verification in their check-in file. `hasPendingProdVerifyCheckIn()` detects active promoted-to-main pending-verification lines (ignoring `Merged on dev` and completed sections) and wakes the PO every 30 minutes (`awaiting-prod-verify`, even in Maintenance Mode) until live verification completes and the check-in is cleared.
 
+### Upgrading to 2.30.0
+
+- **Batch backlog seeding (`5–8` `proposed` GitHub issues + single batch-approval popup, never pitch 1 standalone task):**
+  - Updated `SKILL.md`, `references/sprint-review.md`, `agy-gatekeeper.mjs`, and `claude-gatekeeper-eval.mjs`: when unblocked `Ready + Backlog` drops to `<= 2` (or `0`), POs now brainstorm and seed **`5–8` prioritized GitHub issues** (`Status: Backlog`, label `proposed`) on the board first, then open **ONE** batch-approval / multi-select popup listing all seeded `#issues`. After owner approval, POs strip `proposed` from approved items (dispatching `3–5` in parallel and pulling the rest continuously via Scrumban) and close rejected drafts.
+  - `gatekeeper-core.mjs` now recognizes `proposed` / `status:proposed` / `backlog-seed` via `PROPOSED_ISSUE_LABEL_RE`: routes them into `proposedIssueNumbers` (excluded from `dispatchableBacklogNumbers` and `untriagedIssueNumbers` so unapproved drafts are never prematurely dispatched), surfaces existing `proposed` issues in `empty-brainstorm` wake prompts, and wakes immediately (`unblocked`) once `proposed` is stripped after approval. Bumped `WAKE_PROMPT_VERSION` to `10`.
+
 ## License
 
 [MIT](LICENSE)

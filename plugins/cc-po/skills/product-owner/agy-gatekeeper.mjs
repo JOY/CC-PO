@@ -466,6 +466,7 @@ function buildWakeMessage({ po, config, evalResult, restartTimes, nowIso, useMul
     triggeredIssues,
     dispatchableBacklogNumbers = [],
     deferredBacklogNumbers = [],
+    proposedIssueNumbers = [],
     readyForProdIssueNumbers = [],
     untriagedIssueNumbers = [],
     subSessionsNormal = DEFAULT_AGY_SUB_SESSIONS_NORMAL,
@@ -565,14 +566,17 @@ function buildWakeMessage({ po, config, evalResult, restartTimes, nowIso, useMul
       const deferredNote = deferredBacklogNumbers.length > 0
         ? ` Only Icebox/P3 issues remain (${deferredBacklogNumbers.length}: ${formatIssueSample(deferredBacklogNumbers, 6)}).`
         : '';
+      const proposedNote = proposedIssueNumbers.length > 0
+        ? ` Existing proposed backlog issues awaiting owner batch approval (${proposedIssueNumbers.length}: ${formatIssueSample(proposedIssueNumbers, 8)}) — top up to 5-8 items if needed and open ONE batch-approval popup for them.`
+        : '';
       if (isEmptyBrainstormWake) {
         const attempt = Number(evalResult.signals?.safetyHeartbeat?.attempt ?? 1) || 1;
         const escalation = attempt >= 2
           ? ` ESCALATION (empty-brainstorm attempt #${attempt}/3 — previous brainstorm wake ended with a quiet "⏳ 0/5" no-op without calling ask_question or dispatching work): STOP replying with "⏳ 0/5" status lines!`
           : '';
-        message += `${escalation} EMPTY-LINE BRAINSTORM REQUIRED (overrides quiet-turn rule — do NOT reply with a 1-line "⏳ 0/5" no-op): Line has 0 open PRs, 0 sub-sessions, and 0 dispatchable issues.${deferredNote} First verify non-ready-for-prod backlog via gh issue list --state open --label <line> --search "-label:ready-for-prod -label:owner-action" (never declare empty from an unfiltered --limit 30 list); if verified dev work awaits Production, advance promotion or ask ${owner} via ask_question popup; otherwise read roadmap_sources + product gaps and proactively brainstorm 3-5 concrete next backlog proposals with ${owner} via popup (or ask whether to pull Icebox/P3 items; you MUST call ask_question with concrete ${language} options in THIS turn — never silently pause in plain text or reply "⏳ 0/5" unless ${owner} explicitly put this line in Maintenance Mode / PAUSED).`;
+        message += `${escalation} EMPTY-LINE BRAINSTORM REQUIRED (overrides quiet-turn rule — do NOT reply with a 1-line "⏳ 0/5" no-op): Line has 0 open PRs, 0 sub-sessions, and 0 dispatchable issues.${deferredNote}${proposedNote} First verify non-ready-for-prod backlog via gh issue list --state open --label <line> --search "-label:ready-for-prod -label:owner-action" (never declare empty from an unfiltered --limit 30 list); if verified dev work awaits Production, advance promotion or ask ${owner} via ask_question popup; otherwise read roadmap_sources + product gaps, seed a batch of 5-8 concrete GitHub issues on the board (Status: Backlog, label "proposed", concise spec — NEVER pitch just 1 standalone task!), and proactively brainstorm 3-5 concrete next backlog proposals with ${owner} via popup (ONE batch-approval / multi-select popup listing all seeded #issues so ${owner} approves a full wave at once; after approval, remove "proposed" from approved items, dispatch 3-5 in parallel immediately, keep the remaining approved items in Backlog for continuous Scrumban pull, and close rejected drafts; you MUST call ask_question with concrete ${language} options in THIS turn — never silently pause in plain text or reply "⏳ 0/5" unless ${owner} explicitly put this line in Maintenance Mode / PAUSED).`;
       } else {
-        message += ` Line has 0 open PRs, 0 sub-sessions, and 0 dispatchable issues.${deferredNote} First verify non-ready-for-prod backlog via gh issue list --state open --label <line> --search "-label:ready-for-prod -label:owner-action" (never declare empty from an unfiltered --limit 30 list); if verified dev work awaits Production, advance promotion or ask ${owner} via ask_question popup; otherwise if Ready and Backlog are genuinely empty and you have not recently proposed next work, read roadmap_sources + product gaps and proactively brainstorm 3-5 concrete next backlog proposals with ${owner} via popup (or ask whether to pull Icebox/P3 items; you MUST call ask_question with concrete ${language} options for next-stage work or pending owner-action sign-offs, never silently pause in plain text).`;
+        message += ` Line has 0 open PRs, 0 sub-sessions, and 0 dispatchable issues.${deferredNote}${proposedNote} First verify non-ready-for-prod backlog via gh issue list --state open --label <line> --search "-label:ready-for-prod -label:owner-action" (never declare empty from an unfiltered --limit 30 list); if verified dev work awaits Production, advance promotion or ask ${owner} via ask_question popup; otherwise if Ready and Backlog are genuinely empty and you have not recently proposed next work, read roadmap_sources + product gaps, seed a batch of 5-8 concrete GitHub issues (Status: Backlog, label "proposed" — never pitch just 1 standalone task), and proactively brainstorm 3-5 concrete next backlog proposals with ${owner} via popup (or ask whether to pull Icebox/P3 items; you MUST call ask_question with concrete ${language} options for next-stage work or pending owner-action sign-offs, never silently pause in plain text).`;
       }
     }
     const highContextThreshold = Number.isInteger(Number(config?.highContextTokens)) && Number(config.highContextTokens) > 0

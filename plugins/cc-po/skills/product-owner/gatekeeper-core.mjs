@@ -23,7 +23,7 @@ export const DEFAULT_DEBOUNCE_MS = 90_000;
 export const DEFAULT_STALE_RUNNING_MS = 15 * 60_000;
 export const DEFAULT_LOCK_TTL_MS = 120_000;
 export const DEFAULT_HIGH_CONTEXT_TOKENS = 200_000;
-export const WAKE_PROMPT_VERSION = 9;
+export const WAKE_PROMPT_VERSION = 10;
 
 const FAIL_CONCLUSIONS = new Set([
   'FAILURE',
@@ -38,6 +38,7 @@ const PENDING_STATES = new Set(['PENDING', 'QUEUED', 'IN_PROGRESS', 'EXPECTED', 
 const PR_ATTENTION_STATUSES = new Set(['CLEAN', 'UNSTABLE', 'CHANGES_REQUESTED', 'DIRTY']);
 const BLOCKED_ISSUE_LABEL_RE = /^(?:blocked|status:blocked|on-hold|waiting|in-progress|claimed)$/i;
 const OWNER_HOLD_LABEL_RE = /^(?:owner[-_]?action|waiting[-_]?owner|needs[-_]?owner|on[-_]?hold|hold|wontfix|duplicate|invalid)$/i;
+const PROPOSED_ISSUE_LABEL_RE = /^(?:proposed|status:proposed|backlog[-_]?seed)$/i;
 const READY_FOR_PROD_LABEL_RE = /^ready[-_ ]?for[-_ ]?prod$/i;
 const DEFERRED_ISSUE_LABEL_RE = /^(?:icebox|status:icebox|priority:p3|p3)$/i;
 const LINE_LABEL_RE = /^line:/i;
@@ -596,6 +597,7 @@ export function evaluateSignals({
       triggeredIssues: [],
       dispatchableBacklogNumbers: [],
       deferredBacklogNumbers: [],
+      proposedIssueNumbers: [],
       readyForProdIssueNumbers: [],
       untriagedIssueNumbers: [],
       idleSubs: [],
@@ -706,6 +708,7 @@ export function evaluateSignals({
       triggeredIssues: [],
       dispatchableBacklogNumbers: [],
       deferredBacklogNumbers: [],
+      proposedIssueNumbers: [],
       readyForProdIssueNumbers: [],
       untriagedIssueNumbers: [],
       idleSubs: [],
@@ -764,6 +767,7 @@ export function evaluateSignals({
         stalledSubs: [],
         triggeredIssues: [],
         dispatchableBacklogNumbers: [],
+        proposedIssueNumbers: [],
         readyForProdIssueNumbers: [],
         untriagedIssueNumbers: [],
         idleSubs: [],
@@ -978,6 +982,7 @@ export function evaluateSignals({
   const triggeredIssues = [];
   const dispatchableBacklogNumbers = [];
   const deferredBacklogNumbers = [];
+  const proposedIssueNumbers = [];
   const readyForProdIssueNumbers = [];
   const untriagedIssueNumbers = [];
   const subSessionsNormal = positiveInt(config?.subSessionsNormal ?? po?.subSessionsNormal, DEFAULT_SUB_SESSIONS_NORMAL);
@@ -1005,8 +1010,9 @@ export function evaluateSignals({
         if (hasAnyLineLabel) continue;
         const isBlocked = names.some((l) => BLOCKED_ISSUE_LABEL_RE.test(l));
         const isOwnerHeld = names.some((l) => OWNER_HOLD_LABEL_RE.test(l));
+        const isProposed = names.some((l) => PROPOSED_ISSUE_LABEL_RE.test(l));
         const isReadyForProd = names.some((l) => READY_FOR_PROD_LABEL_RE.test(l));
-        if (!isBlocked && !isOwnerHeld && !isReadyForProd) {
+        if (!isBlocked && !isOwnerHeld && !isProposed && !isReadyForProd) {
           untriagedIssueNumbers.push(issue.number);
         }
       }
@@ -1022,10 +1028,13 @@ export function evaluateSignals({
       const labels = normalizeLabelNames(issue.labels);
       const isBlocked = labels.some((l) => BLOCKED_ISSUE_LABEL_RE.test(l));
       const isOwnerHeld = labels.some((l) => OWNER_HOLD_LABEL_RE.test(l));
+      const isProposed = labels.some((l) => PROPOSED_ISSUE_LABEL_RE.test(l));
       const isReadyForProd = labels.some((l) => READY_FOR_PROD_LABEL_RE.test(l));
       const isDeferred = labels.some((l) => DEFERRED_ISSUE_LABEL_RE.test(l));
       if (isReadyForProd) {
         readyForProdIssueNumbers.push(issue.number);
+      } else if (isProposed) {
+        proposedIssueNumbers.push(issue.number);
       } else if (isDeferred) {
         deferredBacklogNumbers.push(issue.number);
       } else if (!isBlocked && !isOwnerHeld && !hasActiveClaimComment(issue.comments)) {
@@ -1049,11 +1058,14 @@ export function evaluateSignals({
       const isFresh = updatedMs !== null && updatedMs > lastPlannerMs;
       const wasBlocked = prevFp !== undefined
         && extractIssueLabelsFromFingerprint(prevFp).some((l) => BLOCKED_ISSUE_LABEL_RE.test(l));
+      const wasProposed = prevFp !== undefined
+        && extractIssueLabelsFromFingerprint(prevFp).some((l) => PROPOSED_ISSUE_LABEL_RE.test(l));
       const isNewlyOnLine = prevIssueFps ? (prevFp === undefined && isFresh) : isFresh;
-      const justUnblocked = Boolean(prevIssueFps && prevFp !== undefined && wasBlocked && !isBlocked);
+      const justUnblocked = Boolean(prevIssueFps && prevFp !== undefined && ((wasBlocked && !isBlocked) || (wasProposed && !isProposed)));
       const isDispatchable = hasFreeSlot
         && !isBlocked
         && !isOwnerHeld
+        && !isProposed
         && !isReadyForProd
         && !isDeferred
         && !cls.isClaimOrCheckpoint
@@ -1077,6 +1089,7 @@ export function evaluateSignals({
     }
     dispatchableBacklogNumbers.sort((a, b) => b - a);
     deferredBacklogNumbers.sort((a, b) => b - a);
+    proposedIssueNumbers.sort((a, b) => b - a);
     readyForProdIssueNumbers.sort((a, b) => b - a);
     if (triggeredIssues.length > 0) {
       reasons.push('issue-dispatchable-or-owner-reply');
@@ -1348,6 +1361,7 @@ export function evaluateSignals({
         thresholdMinutes: thresholdMin,
         dispatchableBacklogCount: dispatchableBacklogNumbers.length,
         deferredBacklogCount: deferredBacklogNumbers.length,
+        proposedBacklogCount: proposedIssueNumbers.length,
         stalledPrCount: stalledPrs.length,
         readyForProdCount: readyForProdIssueNumbers.length,
         untriagedCount: untriagedIssueNumbers.length,
@@ -1404,6 +1418,7 @@ export function evaluateSignals({
     triggeredIssues,
     dispatchableBacklogNumbers,
     deferredBacklogNumbers,
+    proposedIssueNumbers,
     readyForProdIssueNumbers,
     untriagedIssueNumbers,
     subSessionsNormal,
