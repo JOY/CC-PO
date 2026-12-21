@@ -1435,8 +1435,12 @@ export function createConversationServiceClient({
 export function applyLiveConversationState(info, live) {
   if (!info || !live) return info;
   const updated = { ...info, liveRunState: live.runState || null, archived: Boolean(live.archived) };
+  const waitingUnanswered = Boolean(
+    info.waitingForUser
+    && (typeof live.updateMs !== 'number' || typeof info.lastStepMs !== 'number' || live.updateMs <= info.lastStepMs + 1_000),
+  );
   if (LIVE_RUNNING_STATES.has(live.runState)) {
-    updated.isRunning = true;
+    updated.isRunning = !waitingUnanswered;
   } else if (live.runState === 'RUN_STATE_IDLE') {
     updated.isRunning = false;
   }

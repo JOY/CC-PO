@@ -846,9 +846,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.30.0 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.30.0');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.30.0');
+test('the version is 2.30.1 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.30.1');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.30.1');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -7082,4 +7082,121 @@ test('2.30.0 gates proposed backlog-seed issues until owner batch approval and e
   assert.match(skill, /seed 5–8 `proposed` `Backlog` issues \(never pitch 1 task alone\)/);
   assert.match(sprintReview, /### Batch backlog seeding \(never pitch 1 standalone task\)/);
   assert.match(read('README.md'), /### Upgrading to 2\.30\.0/);
+});
+
+test('2.30.1 preserves waiting-for-user under RUN_STATE_RUNNING, parses backtick PR numbers, and wakes prLabels review queues on BLOCKED PRs', () => {
+  const t0 = Date.parse('2026-12-21T14:34:45Z');
+
+  // 1) applyLiveConversationState must not mask an unanswered ask_question popup as isRunning=true
+  //    when Antigravity reports RUN_STATE_RUNNING with no newer live.updateMs.
+  const waitingInfo = {
+    conversationId: '83c0eee1-0000-0000-0000-000000000001',
+    isRunning: false,
+    waitingForUser: true,
+    lastStepMs: t0,
+    lastPlannerMs: t0,
+    lastActivityMs: t0,
+  };
+  const liveStillWaiting = applyLiveConversationState(waitingInfo, {
+    runState: 'RUN_STATE_RUNNING',
+    updateMs: t0,
+    archived: false,
+  });
+  assert.equal(liveStillWaiting.isRunning, false, 'waitingForUser must not be masked as isRunning=true');
+  assert.equal(liveStillWaiting.waitingForUser, true);
+
+  // If live.updateMs advances well past lastStepMs (user answered and planner resumed), isRunning becomes true.
+  const liveResumed = applyLiveConversationState(waitingInfo, {
+    runState: 'RUN_STATE_RUNNING',
+    updateMs: t0 + 30_000,
+    archived: false,
+  });
+  assert.equal(liveResumed.isRunning, true);
+
+  // Even if session.isRunning is explicitly true, evaluateSignals prioritizes waitingForUser over 'running'
+  // so macOS popup alerts always fire.
+  const evalWaiting = evaluateSignals({
+    po: { title: 'Platform PO', label: 'line:platform', prLabels: ['shared-core'] },
+    session: { ...waitingInfo, isRunning: true },
+    openPrs: [],
+    openIssues: [],
+    prevPoState: { prFingerprints: {}, issueFingerprints: {}, wakePromptVersion: WAKE_PROMPT_VERSION },
+    config: { repo: 'DOS/Ludy', heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
+    nowMs: t0 + 10 * 60_000,
+  });
+  assert.equal(evalWaiting.shouldWake, false);
+  assert.equal(evalWaiting.skipped, 'waiting-for-user');
+  assert.equal(evalWaiting.shouldAlertWaitingForUser, true);
+
+  // 2) extractTrackedPrNumbers matches markdown backticks, brackets, and bold wrappers around #number.
+  const checkIn = [
+    '# HRM PO Check-in',
+    '- Waiting on Platform PO for PR `#11173` (shared-core review)',
+    '- Also watching PR [#11180] and PR **#11181**',
+    '- Already MERGED PR `#11143`',
+  ].join('\n');
+  assert.deepEqual(extractTrackedPrNumbers(checkIn), [11173, 11180, 11181]);
+
+  // 3) Cross-line prLabels review-queue PRs (e.g. shared-core on Platform PO) with mergeStateStatus='BLOCKED'
+  //    are actionable AND wake on first sight when updatedAt > prevPoState.lastEvaluatedAtMs,
+  //    even if lastPlannerMs advanced afterward on an unrelated owner reply.
+  const prArrivedMs = Date.parse('2026-12-21T14:45:59Z');
+  const unrelatedReplyMs = Date.parse('2026-12-21T16:06:05Z');
+  const blockedSharedCorePr = {
+    number: 11173,
+    labels: [{ name: 'shared-core' }],
+    mergeStateStatus: 'BLOCKED',
+    reviewDecision: 'APPROVED',
+    headRefOid: 'a31d6cf132000000000000000000000000000000',
+    updatedAt: new Date(prArrivedMs).toISOString(),
+    statusCheckRollup: [{ state: 'SUCCESS', conclusion: 'SUCCESS' }],
+    comments: [],
+  };
+  const evalQueue = evaluateSignals({
+    po: { title: 'Platform PO', label: 'line:platform', prLabels: ['shared-core'] },
+    session: {
+      conversationId: '83c0eee1-0000-0000-0000-000000000001',
+      isRunning: false,
+      waitingForUser: false,
+      lastPlannerMs: unrelatedReplyMs,
+      lastActivityMs: unrelatedReplyMs,
+    },
+    openPrs: [blockedSharedCorePr],
+    openIssues: [],
+    prevPoState: {
+      prFingerprints: {},
+      issueFingerprints: {},
+      lastEvaluatedAtMs: t0, // before prArrivedMs (14:34:45Z < 14:45:59Z)
+      wakePromptVersion: WAKE_PROMPT_VERSION,
+    },
+    config: { repo: 'DOS/Ludy', heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
+    nowMs: unrelatedReplyMs + 5 * 60_000,
+  });
+  assert.equal(evalQueue.shouldWake, true, 'new BLOCKED shared-core PR must wake Platform PO review queue');
+  assert.ok(evalQueue.reasons.includes('pr-state-changed'));
+  assert.equal(evalQueue.changedPrs.length, 1);
+  assert.equal(evalQueue.changedPrs[0].number, 11173);
+
+  // Subsequent tick with identical fingerprint does NOT re-wake.
+  const evalQueueAgain = evaluateSignals({
+    po: { title: 'Platform PO', label: 'line:platform', prLabels: ['shared-core'] },
+    session: {
+      conversationId: '83c0eee1-0000-0000-0000-000000000001',
+      isRunning: false,
+      waitingForUser: false,
+      lastPlannerMs: unrelatedReplyMs + 6 * 60_000,
+      lastActivityMs: unrelatedReplyMs + 6 * 60_000,
+    },
+    openPrs: [blockedSharedCorePr],
+    openIssues: [],
+    prevPoState: {
+      ...evalQueue.nextPoState,
+      lastEvaluatedAtMs: unrelatedReplyMs + 5 * 60_000,
+    },
+    config: { repo: 'DOS/Ludy', heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
+    nowMs: unrelatedReplyMs + 15 * 60_000,
+  });
+  assert.equal(evalQueueAgain.shouldWake, false);
+
+  assert.match(read('README.md'), /### Upgrading to 2\.30\.1/);
 });

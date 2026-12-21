@@ -163,7 +163,7 @@ export function extractTrackedPrNumbers(checkInText) {
     }
     if (inInactiveSection || !line) continue;
     if (IGNORED_PR_LINE_RE.test(line)) continue;
-    for (const m of line.matchAll(/(?:\bPR\s*#|\/pull\/)(\d+)\b/gi)) {
+    for (const m of line.matchAll(/(?:\bPR\s*[`\[*]*#|\/pull\/)(\d+)\b/gi)) {
       const n = Number(m[1]);
       if (Number.isInteger(n) && n > 0) nums.add(n);
     }
@@ -635,6 +635,58 @@ export function evaluateSignals({
     preservedState.unansweredSendsSincePlanner = 0;
   }
 
+  const transcriptUnanswered = Math.max(0, Number(session.consecutiveUnansweredWakes ?? 0) || 0);
+  // Also count wakes recorded in state.json after lastPlannerMs, even when Antigravity queues
+  // agentapi send-message in memory without immediately writing a SYSTEM_MESSAGE to transcript.jsonl.
+  const rawStateUnanswered = poAnsweredSinceLastSend
+    ? 0
+    : Math.max(0, Number(prevPoState?.unansweredSendsSincePlanner ?? 0) || 0);
+  const stateUnanswered = rawStateUnanswered > 0
+    ? rawStateUnanswered
+    : (prevSentAtMs > 0 && prevSentAtMs > lastPlannerMs ? 1 : 0);
+  const consecutiveUnanswered = Math.max(transcriptUnanswered, stateUnanswered);
+  const lastTurnStatus = session.lastTurnStatus ?? session.lastErrorType ?? null;
+  const poIsQuotaOrError = lastTurnStatus === 'quota' || lastTurnStatus === 'error';
+  const poHasError = Boolean(session.hasError || poIsQuotaOrError);
+  const poIsPaused = Boolean(po?.paused || session?.isPaused);
+  const poIsMaintenance = Boolean(po?.maintenance || session?.isMaintenance);
+  const hasPendingProdVerify = Boolean(po?.pendingProdVerify || session?.hasPendingProdVerify);
+  const restartAfterActivityEarly = latestRestartMs > 0 && latestRestartMs > lastPlannerMs;
+
+  // When a PO is actively blocked on an unanswered ask_question popup, Antigravity's
+  // ConversationService may still report RUN_STATE_RUNNING while queuing SYSTEM_MESSAGEs until
+  // the owner answers. Check waitingForUser BEFORE isSessionLiveRunning so we never mask a
+  // popup wait as 'running' and always surface a waiting-for-user alert.
+  if (useMultiSignal && session.waitingForUser && !restartAfterActivityEarly) {
+    return {
+      shouldWake: false,
+      skipped: 'waiting-for-user',
+      reasons: [],
+      signals: { waitingForUser: true },
+      readyPrs: null,
+      changedPrs: [],
+      stalledPrs: [],
+      stalledSubs: [],
+      triggeredIssues: [],
+      dispatchableBacklogNumbers: [],
+      deferredBacklogNumbers: [],
+      proposedIssueNumbers: [],
+      readyForProdIssueNumbers: [],
+      untriagedIssueNumbers: [],
+      idleSubs: [],
+      restartAfterActivity: false,
+      consecutiveUnansweredWakes: consecutiveUnanswered,
+      shouldAlertBackoff: false,
+      shouldAlertWaitingForUser: true,
+      lastTurnStatus,
+      hasError: poHasError,
+      isPaused: poIsPaused,
+      isMaintenance: poIsMaintenance,
+      hasPendingProdVerify,
+      nextPoState: preservedState,
+    };
+  }
+
   if (isSessionLiveRunning(session, latestRestartMs, nowMs)) {
     return {
       shouldWake: false,
@@ -673,57 +725,7 @@ export function evaluateSignals({
     };
   }
 
-  const transcriptUnanswered = Math.max(0, Number(session.consecutiveUnansweredWakes ?? 0) || 0);
-  // Also count wakes recorded in state.json after lastPlannerMs, even when Antigravity queues
-  // agentapi send-message in memory without immediately writing a SYSTEM_MESSAGE to transcript.jsonl.
-  const rawStateUnanswered = poAnsweredSinceLastSend
-    ? 0
-    : Math.max(0, Number(prevPoState?.unansweredSendsSincePlanner ?? 0) || 0);
-  const stateUnanswered = rawStateUnanswered > 0
-    ? rawStateUnanswered
-    : (prevSentAtMs > 0 && prevSentAtMs > lastPlannerMs ? 1 : 0);
   preservedState.unansweredSendsSincePlanner = stateUnanswered;
-  const consecutiveUnanswered = Math.max(transcriptUnanswered, stateUnanswered);
-  const lastTurnStatus = session.lastTurnStatus ?? session.lastErrorType ?? null;
-  const poIsQuotaOrError = lastTurnStatus === 'quota' || lastTurnStatus === 'error';
-  const poHasError = Boolean(session.hasError || poIsQuotaOrError);
-  const poIsPaused = Boolean(po?.paused || session?.isPaused);
-  const poIsMaintenance = Boolean(po?.maintenance || session?.isMaintenance);
-  const hasPendingProdVerify = Boolean(po?.pendingProdVerify || session?.hasPendingProdVerify);
-  const restartAfterActivityEarly = latestRestartMs > 0 && latestRestartMs > lastPlannerMs;
-
-  // When a PO is actively blocked on an unanswered ask_question popup, Antigravity queues
-  // SYSTEM_MESSAGEs without running a planner turn until the owner answers. Skip waking to avoid
-  // stacking redundant messages and surface a waiting-for-user alert instead.
-  if (useMultiSignal && session.waitingForUser && !restartAfterActivityEarly) {
-    return {
-      shouldWake: false,
-      skipped: 'waiting-for-user',
-      reasons: [],
-      signals: { waitingForUser: true },
-      readyPrs: null,
-      changedPrs: [],
-      stalledPrs: [],
-      stalledSubs: [],
-      triggeredIssues: [],
-      dispatchableBacklogNumbers: [],
-      deferredBacklogNumbers: [],
-      proposedIssueNumbers: [],
-      readyForProdIssueNumbers: [],
-      untriagedIssueNumbers: [],
-      idleSubs: [],
-      restartAfterActivity: false,
-      consecutiveUnansweredWakes: consecutiveUnanswered,
-      shouldAlertBackoff: false,
-      shouldAlertWaitingForUser: true,
-      lastTurnStatus,
-      hasError: poHasError,
-      isPaused: poIsPaused,
-      isMaintenance: poIsMaintenance,
-      hasPendingProdVerify,
-      nextPoState: preservedState,
-    };
-  }
 
   const freshQuotaSubs = (subSessions ?? []).filter((s) => {
     if (s?.lastTurnStatus !== 'quota') return false;
@@ -864,6 +866,7 @@ export function evaluateSignals({
       const prevPrFps = prevPoState?.prFingerprints && typeof prevPoState.prFingerprints === 'object'
         ? prevPoState.prFingerprints
         : null;
+      const prOnlyLabels = normalizePoPrLabels(po);
       for (const pr of ownPrs) {
         const fp = currentPrFingerprints[String(pr.number)];
         const updatedMs = parseTimeMs(pr.updatedAt);
@@ -873,10 +876,15 @@ export function evaluateSignals({
         const comments = summarizeComments(pr.comments);
         const latestCommentMs = comments.latestMs;
         const hasNewComment = latestCommentMs !== null && latestCommentMs > lastPlannerMs;
+        const prLabels = normalizeLabelNames(pr.labels);
+        const isPrLabelReviewQueue = prOnlyLabels.length > 0
+          && prLabels.some((l) => prOnlyLabels.includes(l))
+          && !poLabels.some((l) => prLabels.includes(l));
         const isActionable = PR_ATTENTION_STATUSES.has(mergeState)
           || reviewDecision === 'CHANGES_REQUESTED'
           || ci.fail > 0
-          || hasNewComment;
+          || hasNewComment
+          || isPrLabelReviewQueue;
 
         if (!isActionable) continue;
 
@@ -885,7 +893,12 @@ export function evaluateSignals({
           if (prevFp === fp) continue; // Identical fingerprint -> already handled/seen.
           const updatedAfterPlanner = (updatedMs !== null && updatedMs > lastPlannerMs) || hasNewComment;
           if (prevFp === undefined) {
-            if (updatedMs !== null && !updatedAfterPlanner) continue;
+            const prevStateAtMs = typeof prevPoState?.lastEvaluatedAtMs === 'number' ? prevPoState.lastEvaluatedAtMs : null;
+            const arrivedSinceLastEval = isPrLabelReviewQueue
+              && updatedMs !== null
+              && prevStateAtMs !== null
+              && updatedMs > prevStateAtMs;
+            if (updatedMs !== null && !updatedAfterPlanner && !arrivedSinceLastEval) continue;
           } else {
             // Prevent self-echo when PO itself updated/commented on the PR during its last turn
             // (updatedMs <= lastPlannerMs): require either a newer update/comment after lastPlannerMs,
