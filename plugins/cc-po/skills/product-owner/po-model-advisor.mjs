@@ -79,6 +79,8 @@ const ANTIGRAVITY_MODELS = new Set([
   'gemini-4-hydrogen-xhigh',
   'claude-sonnet-5-5-high',
   'claude-opus-5-5-high',
+  'claude-sonnet-5-6-high',
+  'claude-opus-5-6-high',
 ]);
 
 // Matches pinned vendor snapshots such as claude-haiku-5-5, claude-sonnet-4-5,

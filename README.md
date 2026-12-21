@@ -1474,6 +1474,11 @@ Antigravity.
   - `extractTrackedPrNumbers()` now matches markdown-wrapped PR references (e.g. `` PR `#11173` ``, `PR [#11173]`, `PR **#11173**`) so POs tracking cross-line PRs without a `line:*` label keep live PR fingerprints and wake on comments/reviews.
   - `evaluateSignals()` now treats cross-line `prLabels` review-queue PRs (e.g. `shared-core` on `Platform PO`) as actionable even when `mergeStateStatus === 'BLOCKED'`, and wakes on first sight whenever the PR arrived after `prevPoState.lastEvaluatedAtMs` (even if the PO answered an unrelated turn afterward).
 
+### Upgrading to 2.30.2
+
+- **Recognize Claude Opus 5.6 & Sonnet 5.6 Antigravity model IDs (`po-model-advisor.mjs`):**
+  - Added `claude-opus-5-6-high` and `claude-sonnet-5-6-high` to `ANTIGRAVITY_MODELS` in `po-model-advisor.mjs` (preserving `5-5` IDs for backward compatibility, while bare pinned snapshots like `claude-opus-5-6` / `claude-sonnet-5-6` continue advising rolling series `'opus'` / `'sonnet'`).
+
 ## License
 
 [MIT](LICENSE)

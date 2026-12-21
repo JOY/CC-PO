@@ -846,9 +846,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.30.1 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.30.1');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.30.1');
+test('the version is 2.30.2 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.30.2');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.30.2');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -7199,4 +7199,24 @@ test('2.30.1 preserves waiting-for-user under RUN_STATE_RUNNING, parses backtick
   assert.equal(evalQueueAgain.shouldWake, false);
 
   assert.match(read('README.md'), /### Upgrading to 2\.30\.1/);
+});
+
+test('2.30.2 recognizes claude-opus-5-6-high and claude-sonnet-5-6-high as Antigravity IDs while keeping rolling series advice for bare 5.6 snapshots', () => {
+  const opusAgy = classifyModelSpec('claude-opus-5-6-high');
+  const sonnetAgy = classifyModelSpec('claude-sonnet-5-6-high');
+  assert.equal(opusAgy.kind, 'antigravity-id');
+  assert.equal(opusAgy.stale, false);
+  assert.equal(sonnetAgy.kind, 'antigravity-id');
+  assert.equal(sonnetAgy.stale, false);
+
+  const bareOpus = classifyModelSpec('claude-opus-5-6');
+  const bareSonnet = classifyModelSpec('claude-sonnet-5-6');
+  assert.equal(bareOpus.kind, 'pinned-snapshot');
+  assert.equal(bareOpus.stale, true);
+  assert.equal(bareOpus.suggestedSeries, 'opus');
+  assert.equal(bareSonnet.kind, 'pinned-snapshot');
+  assert.equal(bareSonnet.stale, true);
+  assert.equal(bareSonnet.suggestedSeries, 'sonnet');
+
+  assert.match(read('README.md'), /### Upgrading to 2\.30\.2/);
 });
