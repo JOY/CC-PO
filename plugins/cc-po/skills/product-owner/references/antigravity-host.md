@@ -313,12 +313,12 @@ pays full input tokens for the PO's live context:
   and log/diff sweeps to `invoke_subagent(TypeName: "research", Model: "inherit")`
   or `run_workflow`, returning only a compact JSON summary or digest (`<= 30`
   lines) to the PO chat.
-- **Proactive `/compact` around ~100K–120K tokens:** Rather than letting PO
-  context climb toward ~300K before automatic compaction kicks in, proactively
-  run `/compact` once context approaches ~100K–120K (or
-  `po_context_compact_tokens` in config). Keep state on GitHub and in the
-  check-in file (`<= 6 KB`) so compaction is lossless, and never ask the owner
-  to compact or replace the PO session.
+- **Only `/compact` above ~400K tokens:** On 1M-context models, do not
+  over-compact sessions below ~400K tokens (frequent compaction degrades
+  reasoning quality). Only run or suggest `/compact` once context crosses
+  ~400K tokens (or `po_context_compact_tokens` in config). Keep state on GitHub
+  and in the check-in file (`<= 6 KB`) so compaction is lossless, and never ask
+  the owner to replace the PO session.
 - **Keep ephemeral jobs off the PO:** Run periodic non-conversational sweeps
   (multi-repo morning digests, weekly P2/P3 cleanup triage) via ephemeral
   `schedule` sidecars (`run_workflow` or `agentapi new-conversation --model=gemini-4-neon-high`)

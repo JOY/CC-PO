@@ -846,9 +846,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.30.3 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.30.3');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.30.3');
+test('the version is 2.30.4 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.30.4');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.30.4');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -5776,7 +5776,7 @@ test('2.27.1 detects 0-tool bare-dash wake collapse and breaks loop automaticall
 
 test('2.27.2 excludes Icebox/P3 from dispatchable backlog (triggering empty-brainstorm) and adds high-context /compact reminder', () => {
   assert.ok(WAKE_PROMPT_VERSION >= 8);
-  assert.equal(DEFAULT_HIGH_CONTEXT_TOKENS, 200_000);
+  assert.equal(DEFAULT_HIGH_CONTEXT_TOKENS, 400_000);
 
   const nowMs = Date.parse('2026-12-15T02:00:00Z');
   const thirtyMinAgo = nowMs - 30 * 60_000;
@@ -5869,14 +5869,14 @@ test('2.27.2 excludes Icebox/P3 from dispatchable backlog (triggering empty-brai
     assert.equal(evalHeavy.actions.length, 1);
     assert.equal(evalHeavy.actions[0].lastContextTokens, 498377);
     assert.match(evalHeavy.actions[0].message, /Only Icebox\/P3 issues remain \(1: #8400\)/);
-    assert.match(evalHeavy.actions[0].message, /High-context reminder: this PO session is at ~498K tokens \(threshold 200K\).*\/compact/);
+    assert.match(evalHeavy.actions[0].message, /High-context reminder: this PO session is at ~498K tokens \(threshold 400K\).*\/compact/);
 
-    // Lean session (80K tokens) does NOT get the /compact reminder.
+    // Healthy 350K session (< 400K threshold) does NOT get the /compact reminder.
     writeFileSync(tPath, [
-      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-15T01:30:00Z', input_tokens: 5000, cache_read_tokens: 75000, output_tokens: 100, content: '⏳ 0/5 · OK.' }),
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-15T01:30:00Z', input_tokens: 5000, cache_read_tokens: 345000, output_tokens: 100, content: '⏳ 0/5 · OK.' }),
     ].join('\n') + '\n', 'utf8');
     const inspLean = inspectConversation(brainDir, cid, nowMs, { readTurnStatus: false });
-    assert.equal(inspLean.lastContextTokens, 80000);
+    assert.equal(inspLean.lastContextTokens, 350000);
     const evalLean = evaluateGatekeeper({
       config: { repo: 'DOS/Ludy', owner: 'JOY', language: 'Vietnamese', pos: [po], heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
       poInspections: new Map([['eSign Product Owner', { po: inspLean, subSessions: [] }]]),
@@ -5891,6 +5891,7 @@ test('2.27.2 excludes Icebox/P3 from dispatchable backlog (triggering empty-brai
     assert.equal(evalLean.actions.length, 1);
     assert.doesNotMatch(evalLean.actions[0].message, /High-context reminder/);
     assert.match(read('README.md'), /### Upgrading to 2\.27\.2/);
+    assert.match(read('README.md'), /### Upgrading to 2\.30\.4/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
