@@ -162,8 +162,8 @@ export function extractActiveCheckInIds(checkInText, excludedIds = new Set()) {
       continue;
     }
     if (inInactiveSection) continue;
-    if (/^(?:[-*>\s]*\**)?(?:(?:PO\s+)?Session:|Coordinator\b|Watchdog:|Wake(?:-ups)?:)/i.test(line)) continue;
-    if (/\b(?:MERGED|ARCHIVED|CLOSED)\b/.test(line)) continue;
+    if (/^(?:[-*>\s]*\**)?(?:(?:[\w.-]+\s+)*PO\s+(?:Session|Conversation\s+ID)|(?:PO\s+)?Session|Coordinator\b|Watchdog|Wake(?:-ups)?)\s*:/i.test(line)) continue;
+    if (/\b(?:MERGED|ARCHIVED|CLOSED|COMPLETED|FINISHED|RETIRED)\b|\b(?:idle|reusable|parked)\b/i.test(line)) continue;
     for (const match of line.matchAll(BARE_UUID_GLOBAL_RE)) {
       const id = match[0].toLowerCase();
       if (!excluded.has(id)) ids.add(id);

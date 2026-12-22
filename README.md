@@ -1479,6 +1479,12 @@ Antigravity.
 - **Recognize Claude Opus 5.6 & Sonnet 5.6 Antigravity model IDs (`po-model-advisor.mjs`):**
   - Added `claude-opus-5-6-high` and `claude-sonnet-5-6-high` to `ANTIGRAVITY_MODELS` in `po-model-advisor.mjs` (preserving `5-5` IDs for backward compatibility, while bare pinned snapshots like `claude-opus-5-6` / `claude-sonnet-5-6` continue advising rolling series `'opus'` / `'sonnet'`).
 
+### Upgrading to 2.30.3
+
+- **Do not treat idle/reusable browser subagents or peer PO IDs as active in-flight work (`agy-gatekeeper.mjs`, `gatekeeper-core.mjs`):**
+  - `extractActiveCheckInIds()` now ignores peer PO conversation ID header lines (e.g. `Platform PO Conversation ID:`) and lines explicitly marked `idle` / `reusable` / `parked` / `completed` / `finished` / `retired` (such as reusable browser subagents left parked in check-in files).
+  - `evaluateSignals()` now excludes non-running subagents whose `lastActivityMs <= lastPlannerMs` from `inFlightSubs` (`activeSubCount` and `hasActiveSubs`), so a parked reusable subagent can never lock a PO into 180-minute `active` mode or suppress `25m` `empty-brainstorm` / `backlog` wakes.
+
 ## License
 
 [MIT](LICENSE)

@@ -846,9 +846,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.30.2 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.30.2');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.30.2');
+test('the version is 2.30.3 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.30.3');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.30.3');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -7219,4 +7219,57 @@ test('2.30.2 recognizes claude-opus-5-6-high and claude-sonnet-5-6-high as Antig
   assert.equal(bareSonnet.suggestedSeries, 'sonnet');
 
   assert.match(read('README.md'), /### Upgrading to 2\.30\.2/);
+});
+
+test('2.30.3 ignores idle/reusable browser subagents and peer PO IDs in check-ins and excludes pre-turn stopped subagents from hasWorkInFlight', () => {
+  const checkIn = [
+    '# Luat PO Check-In',
+    '- **PO Conversation ID:** `4d4a04ce-a88e-4c46-b4d8-3c67a769d6a5`',
+    '- **Platform PO Conversation ID:** `83c0eee1-fb98-4c0d-b2b6-18aae1dd815a`',
+    '- **Browser subagent (idle, reusable):** `4daa1f15-85f2-4554-959c-ff0b8b850ba4`',
+    '- #450 Active worker: `aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee`',
+  ].join('\n');
+  assert.deepEqual(
+    [...extractActiveCheckInIds(checkIn, new Set(['4d4a04ce-a88e-4c46-b4d8-3c67a769d6a5']))],
+    ['aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'],
+  );
+
+  const poTurnMs = Date.parse('2026-12-22T05:39:58Z');
+  const parkedSubMs = Date.parse('2026-12-21T21:05:21Z');
+  const evalEmpty = evaluateSignals({
+    po: { title: 'Luat Ecosystem Product Owner', label: 'line:law' },
+    session: {
+      conversationId: '4d4a04ce-a88e-4c46-b4d8-3c67a769d6a5',
+      isRunning: false,
+      waitingForUser: false,
+      lastPlannerMs: poTurnMs,
+      lastActivityMs: poTurnMs,
+    },
+    subSessions: [{
+      conversationId: '4daa1f15-85f2-4554-959c-ff0b8b850ba4',
+      role: 'Browser subagent',
+      isRunning: false,
+      lastActivityMs: parkedSubMs,
+      lastPlannerMs: parkedSubMs,
+      lastTurnStatus: 'ok',
+    }],
+    openPrs: [],
+    openIssues: [
+      { number: 422, state: 'OPEN', labels: [{ name: 'line:law' }, { name: 'blocked' }], updatedAt: '2026-12-21T05:46:13Z', comments: [] },
+    ],
+    prevPoState: {
+      prFingerprints: {},
+      issueFingerprints: {},
+      lastNonIdleAtMs: poTurnMs - 10 * 60_000,
+      emptyBrainstormSentAtMs: 0,
+      wakePromptVersion: WAKE_PROMPT_VERSION,
+    },
+    config: { repo: 'DOS/Luat', heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 180 },
+    nowMs: poTurnMs + 30 * 60_000,
+  });
+  assert.equal(evalEmpty.shouldWake, true, 'parked pre-turn subagent must not block 25m empty-brainstorm wake');
+  assert.match(evalEmpty.reasons[0], /^safety-heartbeat \(empty-brainstorm, 30m\)$/);
+  assert.equal(evalEmpty.nextPoState.lastNonIdleAtMs, poTurnMs - 10 * 60_000, 'must not overwrite lastNonIdleAtMs');
+
+  assert.match(read('README.md'), /### Upgrading to 2\.30\.3/);
 });
