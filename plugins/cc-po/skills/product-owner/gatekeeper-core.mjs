@@ -999,7 +999,17 @@ export function evaluateSignals({
   const readyForProdIssueNumbers = [];
   const untriagedIssueNumbers = [];
   const subSessionsNormal = positiveInt(config?.subSessionsNormal ?? po?.subSessionsNormal, DEFAULT_SUB_SESSIONS_NORMAL);
-  const activeSubCount = Array.isArray(subSessions) ? subSessions.length : 0;
+  const isSubInFlight = (sub) => {
+    if (!sub) return false;
+    if (isSessionLiveRunning(sub, latestRestartMs, nowMs)) return true;
+    const isSubErrored = Boolean(sub.hasError || sub.lastTurnStatus === 'error' || sub.lastTurnStatus === 'quota');
+    if (isSubErrored) return true;
+    const subLastMs = typeof sub.lastActivityMs === 'number' ? sub.lastActivityMs : (sub.lastPlannerMs ?? 0);
+    if (lastPlannerMs > 0 && subLastMs > 0 && subLastMs <= lastPlannerMs) return false;
+    return true;
+  };
+  const inFlightSubs = Array.isArray(subSessions) ? subSessions.filter(isSubInFlight) : [];
+  const activeSubCount = inFlightSubs.length;
   const issueCooldownMinutes = positiveInt(config?.issueCooldownMinutes, DEFAULT_ISSUE_COOLDOWN_MINUTES);
   const issueCooldownMs = issueCooldownMinutes * 60_000;
   const prevIssueAlerts = prevPoState?.issueAlertedAt && typeof prevPoState.issueAlertedAt === 'object'
@@ -1268,7 +1278,7 @@ export function evaluateSignals({
       signals.quiet = { idleMinutes: Math.floor(idleMs / 60_000), activeMinutes };
     }
   } else {
-    const hasActiveSubs = Array.isArray(subSessions) && subSessions.length > 0;
+    const hasActiveSubs = inFlightSubs.length > 0;
     const hasHealthyPrInFlight = healthyInFlightPrs.length > 0;
     const hasStalledPrs = !poIsPaused && !hasActiveSubs && stalledPrs.length > 0;
     const hasWorkInFlight = hasActiveSubs || hasHealthyPrInFlight;
