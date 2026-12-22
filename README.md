@@ -1485,6 +1485,11 @@ Antigravity.
   - `extractActiveCheckInIds()` now ignores peer PO conversation ID header lines (e.g. `Platform PO Conversation ID:`) and lines explicitly marked `idle` / `reusable` / `parked` / `completed` / `finished` / `retired` (such as reusable browser subagents left parked in check-in files).
   - `evaluateSignals()` now excludes non-running subagents whose `lastActivityMs <= lastPlannerMs` from `inFlightSubs` (`activeSubCount` and `hasActiveSubs`), so a parked reusable subagent can never lock a PO into 180-minute `active` mode or suppress `25m` `empty-brainstorm` / `backlog` wakes.
 
+### Upgrading to 2.30.4
+
+- **Raise default high-context `/compact` reminder threshold from `200K` to `400K` (`gatekeeper-core.mjs`, `SKILL.md`, `references/antigravity-host.md`, `config-schema.md`):**
+  - On 1M-context models, over-compacting below `400K` tokens hurts reasoning quality. `DEFAULT_HIGH_CONTEXT_TOKENS` is now `400_000`, eliminating `/compact` reminders on `200K–399K` sessions while still alerting once a PO crosses `400K+`.
+
 ## License
 
 [MIT](LICENSE)
