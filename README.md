@@ -1496,6 +1496,11 @@ Antigravity.
   - Newly opened untriaged issues (no `line:*` label, e.g. cross-repo requests) now trigger `issue-dispatchable-or-owner-reply` (`trigger: 'untriaged'`) immediately for the repo's designated triage PO (`includeUntriaged`) and count toward `25m` `backlog` heartbeat instead of waiting 3+ hours.
   - Active (non-maintenance, non-paused) POs sitting at `0/5` slots with `0` open PRs and `0` dispatchable backlog now fire `25m` `empty-brainstorm` even when `ready-for-prod` issues are awaiting a release batch or held on Beta (since `ready-for-prod` frees all coding slots). After brainstorming, lines with open `ready-for-prod` still retain the `180m` `awaiting-prod` fallback and instant `prod-release-shipped` wakes. Bumped `WAKE_PROMPT_VERSION` to `11`.
 
+### Upgrading to 2.30.6
+
+- **Skip `## Idle` / `## Parked` / `## Reusable` check-in sections in `extractActiveCheckInIds()` (`agy-gatekeeper.mjs`):**
+  - Check-in sections such as `## Idle Browser Subagents (Leave Idle)` are now treated as inactive sections alongside `Completed`/`History`/`Archive`/`Done`/`Retired`, preventing parked browser subagent UUIDs from appearing as `Idle sub-sessions` in gatekeeper wake prompts.
+
 ## License
 
 [MIT](LICENSE)

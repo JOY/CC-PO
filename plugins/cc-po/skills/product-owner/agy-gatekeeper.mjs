@@ -158,7 +158,7 @@ export function extractActiveCheckInIds(checkInText, excludedIds = new Set()) {
   for (const rawLine of checkInText.replace(/\r\n/g, '\n').split('\n')) {
     const line = rawLine.trim();
     if (/^##+\s+/.test(line)) {
-      inInactiveSection = /^##+\s+(?:completed|history|archive|done|retired)\b/i.test(line);
+      inInactiveSection = /^##+\s+(?:completed|history|archive|done|retired|idle|parked|reusable)\b/i.test(line);
       continue;
     }
     if (inInactiveSection) continue;
