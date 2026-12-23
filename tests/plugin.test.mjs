@@ -846,9 +846,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.30.5 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.30.5');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.30.5');
+test('the version is 2.30.6 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.30.6');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.30.6');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -7231,6 +7231,8 @@ test('2.30.3 ignores idle/reusable browser subagents and peer PO IDs in check-in
     '- **Platform PO Conversation ID:** `83c0eee1-fb98-4c0d-b2b6-18aae1dd815a`',
     '- **Browser subagent (idle, reusable):** `4daa1f15-85f2-4554-959c-ff0b8b850ba4`',
     '- #450 Active worker: `aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee`',
+    '## Idle Browser Subagents (Leave Idle)',
+    '- `adaa62ca-b188-48a8-a323-b2bec6a4ed01` (Search Console)',
   ].join('\n');
   assert.deepEqual(
     [...extractActiveCheckInIds(checkIn, new Set(['4d4a04ce-a88e-4c46-b4d8-3c67a769d6a5']))],
@@ -7377,4 +7379,5 @@ test('2.30.5 wakes immediately on new untriaged issues and fires 25m empty-brain
   assert.match(agyBrainstorm.actions[0].message, /ready-for-prod items waiting on dev\/Beta free all coding slots/);
 
   assert.match(read('README.md'), /### Upgrading to 2\.30\.5/);
+  assert.match(read('README.md'), /### Upgrading to 2\.30\.6/);
 });
