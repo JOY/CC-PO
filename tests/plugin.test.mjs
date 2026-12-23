@@ -846,9 +846,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.30.4 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.30.4');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.30.4');
+test('the version is 2.30.5 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.30.5');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.30.5');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -6477,7 +6477,8 @@ test('2.29.2 defers empty-brainstorm while ready-for-prod issues are open, trigg
   ];
   const readyFps = Object.fromEntries(readyIssues.map((i) => [String(i.number), buildIssueFingerprint(i)]));
 
-  // 1) With open ready-for-prod issues at +30m, do NOT burn empty-brainstorm; keep emptyBrainstormSentAtMs=0 and lastNonIdleAtMs fresh.
+  // 1) Under v2.30.5, open ready-for-prod frees all coding slots: an active (non-maintenance) PO at 0/5 slots
+  //    fires one-shot empty-brainstorm at +30m, then falls back to awaiting-prod (180m cap, NOT 720m) once brainstormed.
   const waitingAt30m = evaluateSignals({
     po,
     session: { lastPlannerMs: t0 - 30 * 60_000, lastActivityMs: t0 - 30 * 60_000, isRunning: false },
@@ -6495,25 +6496,26 @@ test('2.29.2 defers empty-brainstorm while ready-for-prod issues are open, trigg
     config: { repo: 'DOS/Ludy', owner: 'JOY', heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
     nowMs: t0,
   });
-  assert.equal(waitingAt30m.shouldWake, false, 'open ready-for-prod must NOT trigger premature empty-brainstorm at 30m');
-  assert.equal(waitingAt30m.nextPoState.emptyBrainstormSentAtMs, 0);
-  assert.equal(waitingAt30m.nextPoState.lastNonIdleAtMs, t0);
+  assert.equal(waitingAt30m.shouldWake, true, 'active PO at 0/5 with only ready-for-prod must trigger 25m empty-brainstorm');
+  assert.equal(waitingAt30m.signals.safetyHeartbeat?.mode, 'empty-brainstorm');
+  assert.equal(waitingAt30m.nextPoState.emptyBrainstormSentAtMs, t0);
 
-  // At +185m with open ready-for-prod, enters awaiting-prod (180m cap), not empty-brainstorm.
+  // After brainstorm has fired (non-dodged) and ready-for-prod remains open, at +185m enters awaiting-prod (180m cap).
   const waitingAt185m = evaluateSignals({
     po,
-    session: { lastPlannerMs: t0 - 185 * 60_000, lastActivityMs: t0 - 185 * 60_000, isRunning: false },
+    session: { lastPlannerMs: t0 + 1 * 60_000, lastActivityMs: t0 + 1 * 60_000, isRunning: false, lastTurnEndedQuietZeroSlot: false },
     openPrs: [],
     openIssues: readyIssues,
     prodRefSha: 'dad29c0111111111111111111111111111111111',
     prevPoState: waitingAt30m.nextPoState,
     config: { repo: 'DOS/Ludy', owner: 'JOY', heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
-    nowMs: t0 + 185 * 60_000,
+    nowMs: t0 + 186 * 60_000,
   });
   assert.equal(waitingAt185m.shouldWake, true);
   assert.equal(waitingAt185m.signals.safetyHeartbeat?.mode, 'awaiting-prod');
 
-  // 2) Once Production ships and ready-for-prod clears, an active (non-maintenance) line fires one-shot empty-brainstorm at +30m.
+  // 2) Once Production ships and ready-for-prod clears (with emptyBrainstormSentAtMs reset on fresh active->empty transition),
+  //    an active (non-maintenance) line fires one-shot empty-brainstorm at +30m.
   const postProdTime = t0 + 30 * 60_000;
   const afterProdActive = evaluateSignals({
     po,
@@ -6521,7 +6523,7 @@ test('2.29.2 defers empty-brainstorm while ready-for-prod issues are open, trigg
     openPrs: [],
     openIssues: [readyIssues[0]],
     prodRefSha: 'dad29c0111111111111111111111111111111111',
-    prevPoState: waitingAt30m.nextPoState,
+    prevPoState: { ...waitingAt30m.nextPoState, emptyBrainstormSentAtMs: 0, emptyBrainstormAttempts: 0 },
     config: { repo: 'DOS/Ludy', owner: 'JOY', heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
     nowMs: postProdTime,
   });
@@ -6986,7 +6988,7 @@ test('2.29.4 escalates dodged empty-brainstorm wakes (override quiet-turn) and p
 });
 
 test('2.30.0 gates proposed backlog-seed issues until owner batch approval and enforces 5-8 issue batch seeding (never 1 task)', () => {
-  assert.equal(WAKE_PROMPT_VERSION, 10);
+  assert.ok(WAKE_PROMPT_VERSION >= 10);
   const t0 = Date.parse('2026-12-21T03:30:00Z');
   const poId = 'b37d0749-54f3-471f-8100-6fbae2602feb';
   const cfg = {
@@ -7273,4 +7275,106 @@ test('2.30.3 ignores idle/reusable browser subagents and peer PO IDs in check-in
   assert.equal(evalEmpty.nextPoState.lastNonIdleAtMs, poTurnMs - 10 * 60_000, 'must not overwrite lastNonIdleAtMs');
 
   assert.match(read('README.md'), /### Upgrading to 2\.30\.3/);
+});
+
+test('2.30.5 wakes immediately on new untriaged issues and fires 25m empty-brainstorm at 0/5 slots even with open ready-for-prod issues', () => {
+  assert.equal(WAKE_PROMPT_VERSION, 11);
+  const t0 = Date.parse('2026-12-23T00:00:00Z');
+  const dosMeId = '854878b9-807d-42a4-9633-199ca8094275';
+  const dosMePo = { title: 'DOS ID & Social Product Owner', conversationId: dosMeId, labels: ['line:dos-id', 'line:social', 'line:platform'] };
+
+  // 1) Newly filed untriaged issue (labels: [], e.g. DOS/DOS.Me#3235) wakes designated triage PO immediately.
+  const untriagedIssue = {
+    number: 3235,
+    state: 'OPEN',
+    labels: [],
+    updatedAt: new Date(t0 + 12 * 60_000).toISOString(),
+    comments: [],
+  };
+  const betaHeldReady = {
+    number: 3206,
+    state: 'OPEN',
+    labels: [{ name: 'line:platform' }, { name: 'ready-for-prod' }],
+    updatedAt: new Date(t0 - 24 * 3600_000).toISOString(),
+    comments: [],
+  };
+  const wakeUntriaged = evaluateSignals({
+    po: dosMePo,
+    session: { conversationId: dosMeId, lastPlannerMs: t0, lastActivityMs: t0, isRunning: false },
+    subSessions: [],
+    openPrs: [],
+    openIssues: [untriagedIssue, betaHeldReady],
+    prevPoState: {
+      prFingerprints: {},
+      issueFingerprints: { '3206': buildIssueFingerprint(betaHeldReady) },
+      lastNonIdleAtMs: t0 - 10 * 60_000,
+      wakePromptVersion: WAKE_PROMPT_VERSION,
+    },
+    config: { repo: 'DOS/DOS.Me', owner: 'JOY', heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
+    nowMs: t0 + 15 * 60_000,
+    includeUntriaged: true,
+  });
+  assert.equal(wakeUntriaged.shouldWake, true, 'new untriaged issue must wake designated triage PO immediately');
+  assert.ok(wakeUntriaged.reasons.includes('issue-dispatchable-or-owner-reply'));
+  assert.equal(wakeUntriaged.triggeredIssues[0]?.number, 3235);
+  assert.equal(wakeUntriaged.triggeredIssues[0]?.trigger, 'untriaged');
+  assert.deepEqual(wakeUntriaged.untriagedIssueNumbers, [3235]);
+
+  // Even an older missed untriaged issue keeps the PO in 25m backlog tier (never 3h awaiting-prod).
+  const oldUntriaged = { ...untriagedIssue, updatedAt: new Date(t0 - 5 * 60_000).toISOString() };
+  const wakeOldUntriaged = evaluateSignals({
+    po: dosMePo,
+    session: { conversationId: dosMeId, lastPlannerMs: t0, lastActivityMs: t0, isRunning: false },
+    subSessions: [],
+    openPrs: [],
+    openIssues: [oldUntriaged, betaHeldReady],
+    prevPoState: {
+      prFingerprints: {},
+      issueFingerprints: { '3206': buildIssueFingerprint(betaHeldReady), '3235': buildIssueFingerprint(oldUntriaged) },
+      lastNonIdleAtMs: t0 - 10 * 60_000,
+      wakePromptVersion: WAKE_PROMPT_VERSION,
+    },
+    config: { repo: 'DOS/DOS.Me', owner: 'JOY', heartbeatActiveMinutes: 180, heartbeatIdleMinutes: 720 },
+    nowMs: t0 + 30 * 60_000,
+    includeUntriaged: true,
+  });
+  assert.equal(wakeOldUntriaged.shouldWake, true);
+  assert.equal(wakeOldUntriaged.signals.safetyHeartbeat?.mode, 'backlog');
+
+  // 2) Accounting / DOS.Me scenario: 0/5 slots, 0 open PRs, 0 dispatchable/untriaged issues, >=1 ready-for-prod ->
+  //    fires 25m empty-brainstorm with explicit ready-for-prod slot-free note.
+  const agyBrainstorm = evaluateGatekeeper({
+    config: {
+      repo: 'DOS/Ludy',
+      owner: 'JOY',
+      language: 'Vietnamese',
+      heartbeatActiveMinutes: 180,
+      heartbeatIdleMinutes: 720,
+      pos: [{ title: 'Accounting Product Owner', conversationId: '5e11740b-a747-40d0-9dea-82659a1452c2', label: 'line:accounting' }],
+    },
+    poInspections: new Map([['Accounting Product Owner', {
+      po: { conversationId: '5e11740b-a747-40d0-9dea-82659a1452c2', lastPlannerMs: t0, lastActivityMs: t0, isRunning: false, consecutiveUnansweredWakes: 0 },
+      subSessions: [],
+    }]]),
+    restartTimes: {},
+    openPrs: [],
+    openIssues: [{ number: 11438, state: 'OPEN', labels: [{ name: 'line:accounting' }, { name: 'ready-for-prod' }], updatedAt: new Date(t0 - 3600_000).toISOString(), comments: [] }],
+    prevState: {
+      poStates: {
+        '5e11740b-a747-40d0-9dea-82659a1452c2': {
+          prFingerprints: {},
+          issueFingerprints: {},
+          lastNonIdleAtMs: t0 - 10 * 60_000,
+          emptyBrainstormSentAtMs: 0,
+          wakePromptVersion: WAKE_PROMPT_VERSION,
+        },
+      },
+    },
+    nowMs: t0 + 30 * 60_000,
+  });
+  assert.equal(agyBrainstorm.actions.length, 1);
+  assert.match(agyBrainstorm.actions[0].reasons[0], /^safety-heartbeat \(empty-brainstorm, 30m\)$/);
+  assert.match(agyBrainstorm.actions[0].message, /ready-for-prod items waiting on dev\/Beta free all coding slots/);
+
+  assert.match(read('README.md'), /### Upgrading to 2\.30\.5/);
 });

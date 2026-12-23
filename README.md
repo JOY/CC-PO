@@ -1490,6 +1490,12 @@ Antigravity.
 - **Raise default high-context `/compact` reminder threshold from `200K` to `400K` (`gatekeeper-core.mjs`, `SKILL.md`, `references/antigravity-host.md`, `config-schema.md`):**
   - On 1M-context models, over-compacting below `400K` tokens hurts reasoning quality. `DEFAULT_HIGH_CONTEXT_TOKENS` is now `400_000`, eliminating `/compact` reminders on `200K–399K` sessions while still alerting once a PO crosses `400K+`.
 
+### Upgrading to 2.30.5
+
+- **Immediate wake on newly filed untriaged issues & unblock `25m` `empty-brainstorm` at `0/5` slots even with open `ready-for-prod` issues (`gatekeeper-core.mjs`, `agy-gatekeeper.mjs`, `claude-gatekeeper-eval.mjs`):**
+  - Newly opened untriaged issues (no `line:*` label, e.g. cross-repo requests) now trigger `issue-dispatchable-or-owner-reply` (`trigger: 'untriaged'`) immediately for the repo's designated triage PO (`includeUntriaged`) and count toward `25m` `backlog` heartbeat instead of waiting 3+ hours.
+  - Active (non-maintenance, non-paused) POs sitting at `0/5` slots with `0` open PRs and `0` dispatchable backlog now fire `25m` `empty-brainstorm` even when `ready-for-prod` issues are awaiting a release batch or held on Beta (since `ready-for-prod` frees all coding slots). After brainstorming, lines with open `ready-for-prod` still retain the `180m` `awaiting-prod` fallback and instant `prod-release-shipped` wakes. Bumped `WAKE_PROMPT_VERSION` to `11`.
+
 ## License
 
 [MIT](LICENSE)
