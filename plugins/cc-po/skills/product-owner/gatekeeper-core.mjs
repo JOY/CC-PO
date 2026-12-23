@@ -23,7 +23,7 @@ export const DEFAULT_DEBOUNCE_MS = 90_000;
 export const DEFAULT_STALE_RUNNING_MS = 15 * 60_000;
 export const DEFAULT_LOCK_TTL_MS = 120_000;
 export const DEFAULT_HIGH_CONTEXT_TOKENS = 400_000;
-export const WAKE_PROMPT_VERSION = 10;
+export const WAKE_PROMPT_VERSION = 11;
 
 const FAIL_CONCLUSIONS = new Set([
   'FAILURE',
@@ -1025,6 +1025,12 @@ export function evaluateSignals({
       const names = normalizeLabelNames(issue.labels);
       return poLabels.length === 0 || poLabels.some((lbl) => names.includes(lbl));
     });
+    const hasFreeSlot = activeSubCount < subSessionsNormal;
+    const prevIssueFps = prevPoState?.issueFingerprints && typeof prevPoState.issueFingerprints === 'object'
+      ? prevPoState.issueFingerprints
+      : null;
+    const commentOpts = { owner: config?.owner || '', peerPoLogins: config?.peerPoLogins || [] };
+
     if (includeUntriaged && poLabels.length > 0) {
       for (const issue of validIssues) {
         if (String(issue.state ?? 'OPEN').toUpperCase() !== 'OPEN') continue;
@@ -1035,17 +1041,42 @@ export function evaluateSignals({
         const isOwnerHeld = names.some((l) => OWNER_HOLD_LABEL_RE.test(l));
         const isProposed = names.some((l) => PROPOSED_ISSUE_LABEL_RE.test(l));
         const isReadyForProd = names.some((l) => READY_FOR_PROD_LABEL_RE.test(l));
-        if (!isBlocked && !isOwnerHeld && !isProposed && !isReadyForProd) {
-          untriagedIssueNumbers.push(issue.number);
+        const isDeferred = names.some((l) => DEFERRED_ISSUE_LABEL_RE.test(l));
+        if (isBlocked || isOwnerHeld || isProposed || isReadyForProd || isDeferred || hasActiveClaimComment(issue.comments)) continue;
+        untriagedIssueNumbers.push(issue.number);
+
+        const fp = buildIssueFingerprint(issue, commentOpts);
+        currentIssueFingerprints[String(issue.number)] = fp;
+        const prevFp = prevIssueFps ? prevIssueFps[String(issue.number)] : undefined;
+        if (prevIssueFps && prevFp === fp) continue;
+
+        const updatedMs = parseTimeMs(issue.updatedAt);
+        const comments = summarizeComments(issue.comments);
+        const cls = classifyIssueComment(comments.latest, commentOpts);
+        const hasNewSpecialComment = Boolean(
+          (cls.isHandoff || cls.isOwner || cls.isPeerPo)
+          && comments.latestMs !== null
+          && comments.latestMs > lastPlannerMs,
+        );
+        const isFresh = updatedMs !== null && updatedMs > lastPlannerMs;
+        const isNewlyUntriaged = prevIssueFps ? (prevFp === undefined && isFresh) : isFresh;
+        if (hasNewSpecialComment || (hasFreeSlot && !cls.isClaimOrCheckpoint && isNewlyUntriaged)) {
+          const trigger = hasNewSpecialComment
+            ? (cls.isHandoff ? 'handoff' : (cls.isOwner ? 'owner-reply' : 'peer-po'))
+            : 'untriaged';
+          const alertKey = `${issue.number}:${trigger}`;
+          const lastAlertMs = typeof prevIssueAlerts[alertKey] === 'number' ? prevIssueAlerts[alertKey] : 0;
+          if (lastAlertMs > 0 && (nowMs - lastAlertMs) < issueCooldownMs) continue;
+          nextIssueAlerts[alertKey] = nowMs;
+          triggeredIssues.push({
+            number: issue.number,
+            trigger,
+            fingerprint: fp,
+          });
         }
       }
       untriagedIssueNumbers.sort((a, b) => b - a);
     }
-    const hasFreeSlot = activeSubCount < subSessionsNormal;
-    const prevIssueFps = prevPoState?.issueFingerprints && typeof prevPoState.issueFingerprints === 'object'
-      ? prevPoState.issueFingerprints
-      : null;
-    const commentOpts = { owner: config?.owner || '', peerPoLogins: config?.peerPoLogins || [] };
 
     for (const issue of ownIssues) {
       const labels = normalizeLabelNames(issue.labels);
@@ -1283,15 +1314,18 @@ export function evaluateSignals({
     const hasStalledPrs = !poIsPaused && !hasActiveSubs && stalledPrs.length > 0;
     const hasWorkInFlight = hasActiveSubs || hasHealthyPrInFlight;
     const hasReadyForProd = readyForProdIssueNumbers.length > 0;
-    const hasDispatchableBacklog = !poIsPaused && !hasWorkInFlight && (dispatchableBacklogNumbers.length > 0 || hasStalledPrs);
+    const hasDispatchableBacklog = !poIsPaused && !hasWorkInFlight && (dispatchableBacklogNumbers.length > 0 || untriagedIssueNumbers.length > 0 || hasStalledPrs);
     const issueSigPart = dispatchableBacklogNumbers.length > 0
       ? [...dispatchableBacklogNumbers].sort((a, b) => a - b).join(',')
+      : '';
+    const untriagedSigPart = untriagedIssueNumbers.length > 0
+      ? `untriaged:${[...untriagedIssueNumbers].sort((a, b) => a - b).join(',')}`
       : '';
     const prSigPart = hasStalledPrs
       ? `prs:${stalledPrs.map((p) => p.number).sort((a, b) => a - b).join(',')}`
       : '';
     const backlogSig = hasDispatchableBacklog
-      ? [issueSigPart, prSigPart].filter(Boolean).join('|')
+      ? [issueSigPart, untriagedSigPart, prSigPart].filter(Boolean).join('|')
       : '';
     const hbDispatchMin = positiveInt(
       config?.heartbeatDispatchableMinutes ?? config?.gatekeeperHeartbeatDispatchableMinutes,
@@ -1323,10 +1357,12 @@ export function evaluateSignals({
       nextEmptyBrainstormAttempts = 0;
     }
 
-    if (hasWorkInFlight || hasDispatchableBacklog || hasReadyForProd) {
+    if (hasWorkInFlight || hasDispatchableBacklog) {
       nextLastNonIdleAtMs = nowMs;
       nextEmptyBrainstormSentAtMs = 0;
       nextEmptyBrainstormAttempts = 0;
+    } else if (nextLastNonIdleAtMs === 0 && hasReadyForProd) {
+      nextLastNonIdleAtMs = nowMs;
     }
 
     const emptyBrainstormDodged = Boolean(
@@ -1341,7 +1377,6 @@ export function evaluateSignals({
       && !poIsMaintenance
       && !hasWorkInFlight
       && !hasDispatchableBacklog
-      && (!hasReadyForProd || upgradedFromOlderPrompt)
       && !hasPendingProdVerify
       && prevPoState
       && (nextLastNonIdleAtMs > 0 || upgradedFromOlderPrompt)
