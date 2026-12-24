@@ -823,8 +823,9 @@ function parseTaggedRestartOutput(stdout, fallbackBootIso) {
   return { bootTime, appStartTime: pickAppStartTime({ guiStartIso, serverStartIso }) };
 }
 
-function findMacProcessStartIso(pattern, { exact = false, execSync = spawnSync } = {}) {
-  const args = exact ? ['-a', '-o', '-x', pattern] : ['-a', '-o', '-f', pattern];
+function findMacProcessStartIso(pattern, { exact = false, newest = false, execSync = spawnSync } = {}) {
+  const pickFlag = newest ? '-n' : '-o';
+  const args = exact ? ['-a', pickFlag, '-x', pattern] : ['-a', pickFlag, '-f', pattern];
   const pg = execSync('pgrep', args, { encoding: 'utf8', shell: false, timeout: 5_000 });
   if (pg.status !== 0 || !pg.stdout) return '';
   const pid = pg.stdout.trim().split(/\s+/)[0];
@@ -873,14 +874,17 @@ export function defaultRestartTimes(profile = null, execSync = spawnSync) {
       );
       serverStartIso = findMacProcessStartIso(
         `Antigravity \\(${escapedProfile}\\)\\.app/Contents/Resources/bin/language_server.*--standalone`,
-        { execSync },
+        { newest: true, execSync },
       );
     } else {
-      guiStartIso = findMacProcessStartIso('Antigravity', { exact: true, execSync });
-      serverStartIso = findMacProcessStartIso(
-        '(?:^|/)Antigravity\\.app/Contents/Resources/bin/language_server.*--standalone',
+      guiStartIso = findMacProcessStartIso(
+        '(^|/)Antigravity\\.app/Contents/MacOS/Antigravity',
         { execSync },
-      ) || findMacProcessStartIso('language_server.*--standalone', { execSync });
+      ) || findMacProcessStartIso('Antigravity', { exact: true, execSync });
+      serverStartIso = findMacProcessStartIso(
+        '(^|/)Antigravity\\.app/Contents/Resources/bin/language_server.*--standalone',
+        { newest: true, execSync },
+      ) || findMacProcessStartIso('language_server.*--standalone', { newest: true, execSync });
     }
     return { bootTime: bootIso, appStartTime: pickAppStartTime({ guiStartIso, serverStartIso }) };
   }

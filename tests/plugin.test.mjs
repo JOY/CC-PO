@@ -40,6 +40,7 @@ import {
   defaultQueryOpenIssues,
   defaultQueryOpenPrs,
   defaultQueryProductionRefSha,
+  defaultRestartTimes,
   evaluateGatekeeper,
   expandHome,
   extractActiveCheckInIds,
@@ -846,9 +847,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.30.6 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.30.6');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.30.6');
+test('the version is 2.30.7 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.30.7');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.30.7');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -1725,8 +1726,9 @@ test('2.17.0 claude-gatekeeper-preflight and multi-profile agy-gatekeeper', () =
     assert.equal(existsSync(stateOut), false, 'dryRun must not write stateFile');
 
     const gkSrc = read('plugins/cc-po/skills/product-owner/agy-gatekeeper.mjs');
-    assert.match(gkSrc, /'-a',\s*'-o',\s*'-x'/);
-    assert.match(gkSrc, /'-a',\s*'-o',\s*'-f'/);
+    assert.match(gkSrc, /const pickFlag = newest \? '-n' : '-o';/);
+    assert.match(gkSrc, /'-a',\s*pickFlag,\s*'-x'/);
+    assert.match(gkSrc, /'-a',\s*pickFlag,\s*'-f'/);
 
     runGatekeeper(gkConfigPath, {
       dryRun: false,
@@ -7380,4 +7382,51 @@ test('2.30.5 wakes immediately on new untriaged issues and fires 25m empty-brain
 
   assert.match(read('README.md'), /### Upgrading to 2\.30\.5/);
   assert.match(read('README.md'), /### Upgrading to 2\.30\.6/);
+  assert.match(read('README.md'), /### Upgrading to 2\.30\.7/);
+});
+
+test('defaultRestartTimes on macOS uses POSIX ERE and -n for language_server (v2.30.7)', { skip: process.platform !== 'darwin' }, () => {
+  const calls = [];
+  const fakeExec = (cmd, args) => {
+    calls.push([cmd, ...args]);
+    if (cmd === 'pgrep') {
+      const pattern = args[args.length - 1];
+      assert.equal(pattern.includes('(?:'), false, `macOS pgrep pattern must be POSIX ERE, got: ${pattern}`);
+      if (pattern === '(^|/)Antigravity\\.app/Contents/MacOS/Antigravity') {
+        return { status: 0, stdout: '66809 /Applications/Antigravity.app/Contents/MacOS/Antigravity\n' };
+      }
+      if (pattern === '(^|/)Antigravity\\.app/Contents/Resources/bin/language_server.*--standalone') {
+        assert.ok(args.includes('-n'), 'language_server lookup must use -n (newest)');
+        return { status: 0, stdout: '66835 /Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone\n' };
+      }
+      if (pattern === 'Antigravity \\(acc2\\)\\.app/Contents/MacOS/Antigravity') {
+        return { status: 0, stdout: '93800 /Users/JOY/Antigravity (acc2).app/Contents/MacOS/Antigravity\n' };
+      }
+      if (pattern === 'Antigravity \\(acc2\\)\\.app/Contents/Resources/bin/language_server.*--standalone') {
+        assert.ok(args.includes('-n'), 'named profile language_server lookup must use -n (newest)');
+        return { status: 0, stdout: '93857 /Users/JOY/Antigravity (acc2).app/Contents/Resources/bin/language_server --standalone\n' };
+      }
+      return { status: 1, stdout: '' };
+    }
+    if (cmd === 'ps') {
+      const pid = args[args.length - 1];
+      const dates = {
+        '66809': 'Thu Dec 24 12:54:00 2026',
+        '66835': 'Thu Dec 24 20:48:18 2026',
+        '93800': 'Thu Dec 24 12:54:00 2026',
+        '93857': 'Thu Dec 24 12:54:27 2026',
+      };
+      return { status: 0, stdout: `${dates[pid] || ''}\n` };
+    }
+    return { status: 1, stdout: '' };
+  };
+
+  const def = defaultRestartTimes(null, fakeExec);
+  const expectedDef = new Date('Thu Dec 24 20:48:18 2026').toISOString().replace(/\.\d{3}Z$/, 'Z');
+  assert.equal(def.appStartTime, expectedDef, 'default profile must pick newer language_server start time');
+
+  const acc2 = defaultRestartTimes('acc2', fakeExec);
+  const expectedAcc2 = new Date('Thu Dec 24 12:54:27 2026').toISOString().replace(/\.\d{3}Z$/, 'Z');
+  assert.equal(acc2.appStartTime, expectedAcc2, 'named profile must pick its own language_server start time');
+  assert.ok(calls.some((c) => c[0] === 'pgrep' && c.includes('(^|/)Antigravity\\.app/Contents/MacOS/Antigravity')));
 });
