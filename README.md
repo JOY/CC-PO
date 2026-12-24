@@ -1501,6 +1501,11 @@ Antigravity.
 - **Skip `## Idle` / `## Parked` / `## Reusable` check-in sections in `extractActiveCheckInIds()` (`agy-gatekeeper.mjs`):**
   - Check-in sections such as `## Idle Browser Subagents (Leave Idle)` are now treated as inactive sections alongside `Completed`/`History`/`Archive`/`Done`/`Retired`, preventing parked browser subagent UUIDs from appearing as `Idle sub-sessions` in gatekeeper wake prompts.
 
+### Upgrading to 2.30.7
+
+- **Fix macOS `pgrep` regex and newest-process selection for `default` profile restart detection (`agy-gatekeeper.mjs`):**
+  - Replaced invalid PCRE `(?:^|/)` with POSIX ERE `(^|/)` in `defaultRestartTimes()`, matched the default profile's GUI bundle path `(^|/)Antigravity\.app/Contents/MacOS/Antigravity` (instead of matching any profile's `Antigravity` binary), and used `pgrep -n` (newest) for `language_server` lookups so `default` restarts trigger immediate `--as-user --model=gemini-4-neon-high` recovery instead of inheriting an older cloned profile's start time.
+
 ## License
 
 [MIT](LICENSE)
