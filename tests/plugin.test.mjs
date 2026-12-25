@@ -847,9 +847,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.30.7 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.30.7');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.30.7');
+test('the version is 2.31.0 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.31.0');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.31.0');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -7429,4 +7429,30 @@ test('defaultRestartTimes on macOS uses POSIX ERE and -n for language_server (v2
   const expectedAcc2 = new Date('Thu Dec 24 12:54:27 2026').toISOString().replace(/\.\d{3}Z$/, 'Z');
   assert.equal(acc2.appStartTime, expectedAcc2, 'named profile must pick its own language_server start time');
   assert.ok(calls.some((c) => c[0] === 'pgrep' && c.includes('(^|/)Antigravity\\.app/Contents/MacOS/Antigravity')));
+});
+
+test('2.31.0 codifies the 4-Gate Real-World QA workflow across CC-PO and Codex docs within byte caps', () => {
+  const agents = read('plugins/cc-po/rules/AGENTS.md');
+  const skill = read('plugins/cc-po/skills/product-owner/SKILL.md');
+  const promo = read('plugins/cc-po/skills/product-owner/references/promotions-and-peers.md');
+  const codexSkill = read('plugins/cc-po-codex/skills/product-owner/SKILL.md');
+
+  assert.ok(Buffer.byteLength(agents, 'utf8') <= 3_200, `AGENTS.md exceeds 3200B: ${Buffer.byteLength(agents, 'utf8')}`);
+  assert.ok(Buffer.byteLength(skill, 'utf8') <= 18_000, `SKILL.md exceeds 18000B: ${Buffer.byteLength(skill, 'utf8')}`);
+
+  assert.match(agents, /4-Gate Real-World QA/);
+  assert.match(agents, /1440px.*375px/);
+  assert.match(skill, /4-Gate Real-World QA/);
+  assert.match(skill, /Real-Browser Dogfooding/);
+  assert.match(skill, /Live Preflight/);
+  assert.match(skill, /Visual UX Gate/);
+  assert.match(skill, /De-duplicated Static Reviews/);
+  assert.match(promo, /## 4-Gate Real-World QA Workflow/);
+  assert.match(promo, /Gate 1: Real-Browser Dogfooding/);
+  assert.match(promo, /Gate 2: Live Preflight/);
+  assert.match(promo, /Gate 3: Visual UX Gate for UI PRs/);
+  assert.match(promo, /Gate 4: De-duplicated Static Reviews/);
+  assert.match(codexSkill, /4-Gate Real-World QA workflow/);
+  assert.match(codexSkill, /1440px.*375px/);
+  assert.match(read('README.md'), /### Upgrading to 2\.31\.0/);
 });

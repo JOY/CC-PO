@@ -1506,6 +1506,14 @@ Antigravity.
 - **Fix macOS `pgrep` regex and newest-process selection for `default` profile restart detection (`agy-gatekeeper.mjs`):**
   - Replaced invalid PCRE `(?:^|/)` with POSIX ERE `(^|/)` in `defaultRestartTimes()`, matched the default profile's GUI bundle path `(^|/)Antigravity\.app/Contents/MacOS/Antigravity` (instead of matching any profile's `Antigravity` binary), and used `pgrep -n` (newest) for `language_server` lookups so `default` restarts trigger immediate `--as-user --model=gemini-4-neon-high` recovery instead of inheriting an older cloned profile's start time.
 
+### Upgrading to 2.31.0
+
+- **4-Gate Real-World QA workflow (`rules/AGENTS.md`, `skills/product-owner/SKILL.md`, `references/promotions-and-peers.md`, `plugins/cc-po-codex/skills/product-owner/SKILL.md`):**
+  - **Gate 1 (Real-Browser Dogfooding):** Post-`beta` deploy and before reporting Production green or posting `done:`, run a real-browser check with a dedicated test account (no secrets in repo) verifying core live journeys (auth login/logout, live AI/API round-trip, OAuth connect flows, layout sanity + screenshot).
+  - **Gate 2 (Live Preflight):** Run a read-only live preflight before and after deploy against real `.env` and live external integrations (not mocks) for deploy tokens, gateway/auth handshakes, OAuth provider alignment, and post-logout/callback URLs.
+  - **Gate 3 (Visual UX Gate for UI PRs):** Inspect rendered Desktop (`1440px`) and Mobile (`375px`) screenshots before posting `PO acceptance` on any customer-facing UI PR (no CSS-diff-only acceptance).
+  - **Gate 4 (De-duplicated Static Reviews):** Reserve full dual static review (`codex review` + fresh-context reviewer + independent PO security review) for high-risk/protected paths, promotions, and production/security/billing/release specs/runbooks; normal non-protected PRs use one focused fresh-context review + Visual UX (if UI) + CI/bots with zero security/invariant weakening.
+
 ## License
 
 [MIT](LICENSE)

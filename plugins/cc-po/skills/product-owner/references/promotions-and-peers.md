@@ -134,6 +134,33 @@
    remaining work, and a new sub-session claims it (the one that did the work
    is archived).
 
+## 4-Gate Real-World QA Workflow
+
+Every runtime change and customer-facing UI PR follows the 4-gate real-world QA
+workflow (owner directive 2026-12-25) so live regressions are caught before
+Production without duplicating static reviews:
+
+1. **Gate 1: Real-Browser Dogfooding.** Post-`beta` (`test_environment`)
+   deploy and before reporting Production green or posting `done:`, run a
+   real-browser check using a dedicated test account (never commit secrets or
+   credentials to the repo). Verify core live journeys end-to-end: auth
+   login/logout, live AI/API round-trip, OAuth connect flows, and layout sanity
+   with screenshot evidence.
+2. **Gate 2: Live Preflight.** Run a read-only live preflight script (or
+   equivalent direct checks) before and after deploy against the real `.env`
+   and live external integrations (never mocks), verifying deploy tokens,
+   gateway/auth handshakes, OAuth provider alignment, and post-logout/callback
+   URLs.
+3. **Gate 3: Visual UX Gate for UI PRs.** Before posting `PO acceptance` on any
+   customer-facing UI PR, inspect rendered Desktop (`1440px`) and Mobile
+   (`375px`) screenshots. Never accept a UI PR from a CSS/code diff alone.
+4. **Gate 4: De-duplicated Static Reviews.** Reserve full dual static review
+   (`codex review` + fresh-context reviewer + independent PO security review)
+   for high-risk/protected paths, promotions, and
+   production/security/billing/release specs, plans, ADRs, or runbooks. Normal
+   non-protected PRs use ONE focused fresh-context review + Visual UX Gate (if
+   UI) + CI/bots. Zero weakening of security, tenancy, or invariant suites.
+
 ## Runtime `Done = Prod Verified` Gate (Never Close Early)
 
 Separate **issue lifecycle** (stays open until live Production verification)
@@ -233,7 +260,11 @@ above.
   - health;
   - unauthenticated requests still refused;
   - log counts in equal windows before and after the cutover, with a positive
-    control.
+    control;
+  - Gate 1 (real-browser dogfooding on core live journeys with dedicated test
+    account + screenshot) and Gate 2 (read-only live preflight against real
+    `.env` and live integrations) passed before reporting Production green or
+    posting `done:`.
   Then, where `production_branch` is set, back-merge it into
   `integration_branch`, with a merge commit whose result tree equals the
   integration branch's. Without one there is nothing to back-merge.
