@@ -21,7 +21,7 @@ See [guide](../skills/product-owner/references/antigravity-host.md).
 ## Models, hooks, gates, restarts
 
 - **Models & Quota:** Tier-enum tools (`invoke_subagent`, except `browser`): ALWAYS `Model: "inherit"` (`Gemini 4 Neon`, never `pro`/`flash`/`flash_lite`). Exact-ID tools/configs (`swarm`, `agentapi --model`, `recoveryFallbackModel`): ALWAYS `gemini-4-neon-high` (`Gemini 4 Neon (High)`). Flagship: `Claude Opus`, `Gemini 4 Neon (High)`, `Carbon`, `Orchestrator (Neon)`/`(Carbon)`. No loop-retry.
-- **Slots & Context:** Up to 5 concurrent sub-sessions on Antigravity (Claude stays 3). Reads: `research` (`Model: "inherit"`) or `run_workflow`. `hooks.json`: `<= 6 KB` check-in, anti-poll/`inherit` guard + `Stop`.
+- **Slots & Context:** Follow gatekeeper `subSessionsNormal` (3 core, 2 secondary, max 5; Claude 3). Reads: `research` (`Model: "inherit"`) or `run_workflow`. `hooks.json`: `<= 6 KB` check-in, anti-poll/`inherit` guard + `Stop`.
 - **Equal PO & Prod Gate:** Peers (`peer_po_cover_wait` 60m/quota); never `done:` pre-Prod. Local checks + stamped `claude-review` pre-PR; Post-CI nit freeze (0 P0/P1 -> no P2/P3 pushes).
 - **4-Gate Real-World QA:** (1) Browser dogfood post-beta/pre-`done:`; (2) Live preflight (`.env`/integrations); (3) Visual UX (`1440px`+`375px`) pre-UI accept; (4) Dual review: critical/promo only (no dup `research`).
 - **Commands:** Run `agentapi`, `gh`, `git fetch`/`push`/`ls-remote` singly; **Turbo**/allowlist if blocked. Revive: `send_message`.

@@ -1522,6 +1522,11 @@ Antigravity.
   - **100% `Model: "inherit"` retained:** Zero `Model: "flash"` downgrades for `research` or `self` subagents; Vertex profiles may configure Antigravity's `Orchestrator` Settings (`Gemini Neon High` + `Gemini Helium High`) and `recoveryFallbackModel: "gemini-pro-orchestrator"` in gatekeeper JSON.
   - **Configurable brainstorm cap (`emptyLineBrainstormMaxAttempts`):** Gatekeeper JSON now accepts an optional non-negative integer `emptyLineBrainstormMaxAttempts` (default `3`; set `1` for core lines or `0` to disable alongside `emptyLineBrainstorm: false` for secondary lines) to stop repeated quiet-line brainstorm wakes.
 
+### Upgrading to 2.32.1
+
+- **Align Antigravity slot-ceiling wording with gatekeeper `subSessionsNormal` (`rules/AGENTS.md`, `references/antigravity-host.md`):**
+  - Replaced hardcoded *"Up to 5 concurrent sub-sessions"* instructions with *"Follow gatekeeper `subSessionsNormal` (3 core, 2 secondary, max 5; Claude 3)"* so active POs follow their configured `3`/`2`/`5` cap without adding a hard PreToolUse block (`DEFAULT_AGY_SUB_SESSIONS_NORMAL = 5` remains the fallback when unset).
+
 ## License
 
 [MIT](LICENSE)
