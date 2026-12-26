@@ -25,16 +25,17 @@ GitHub protocol.
   after merging. Reserve `agentapi new-conversation` (selecting exact
   `--model=gemini-4-neon-high` when passing `--model`) for top-level PO chats
   only.
-- **Sub-session slot ceiling (Antigravity 5 vs Claude 3):** Because the owner
-  runs several Antigravity accounts, an Antigravity PO keeps **5 concurrent
-  sub-sessions** (`normal: 5`, `max: 5`; the sidecar default is
-  `DEFAULT_AGY_SUB_SESSIONS_NORMAL = 5` in `agy-gatekeeper.mjs`) even when
-  `docs/product-owner-config.md` writes a plain `3`/`5`. Only an explicit
-  `Antigravity: N` clause in the key's note, or a note naming a worktree or
-  hardware cap (such as a fixed 4-worktree pool), sets a lower Antigravity
-  ceiling. Claude Code POs stay capped at **3** (`min(config, 3)`) to protect
-  Claude usage limits. Multi-runtime repositories may write
-  `sub_sessions_normal: 3 (Antigravity: 5)` and
+- **Sub-session slot ceiling (follow gatekeeper `subSessionsNormal`, max 5 vs Claude 3):**
+  Follow each PO's configured `subSessionsNormal` in its gatekeeper JSON
+  (`3` for core lines, `2` for secondary lines, up to `5` max when explicitly
+  configured such as consolidated `DOS.AI Core PO`). When unset, the sidecar
+  fallback ceiling remains `DEFAULT_AGY_SUB_SESSIONS_NORMAL = 5` in
+  `agy-gatekeeper.mjs`. An explicit `Antigravity: N` clause in
+  `docs/product-owner-config.md`, or a note naming a worktree or hardware cap
+  (such as a fixed 4-worktree pool), also sets the Antigravity ceiling. Claude
+  Code POs stay capped at **3** (`min(config, 3)`) to protect Claude usage
+  limits. Multi-runtime repositories may write
+  `sub_sessions_normal: 3 (Antigravity: 3)` (or `5` for consolidated lines) and
   `sub_sessions_max: 3 (Antigravity: 5)` to make both explicit.
 - **Fan-out / multi-repo sweeps (`run_workflow`):** For multi-module sprint
   audits, cross-repo status sweeps, or parallel review pipelines across many
