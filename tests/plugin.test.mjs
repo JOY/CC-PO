@@ -847,9 +847,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.31.0 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.31.0');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.31.0');
+test('the version is 2.32.0 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.32.0');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.32.0');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -7455,4 +7455,133 @@ test('2.31.0 codifies the 4-Gate Real-World QA workflow across CC-PO and Codex d
   assert.match(codexSkill, /4-Gate Real-World QA workflow/);
   assert.match(codexSkill, /1440px.*375px/);
   assert.match(read('README.md'), /### Upgrading to 2\.31\.0/);
+});
+
+test('2.32.0 de-duplicates research reviews, adds emptyLineBrainstormMaxAttempts, and allows gemini-pro-orchestrator fallback', () => {
+  const agents = read('plugins/cc-po/rules/AGENTS.md');
+  const skill = read('plugins/cc-po/skills/product-owner/SKILL.md');
+  const agyHost = read('plugins/cc-po/skills/product-owner/references/antigravity-host.md');
+  const schema = read('plugins/cc-po/skills/product-owner/config-schema.md');
+  const promo = read('plugins/cc-po/skills/product-owner/references/promotions-and-peers.md');
+
+  assert.ok(Buffer.byteLength(agents, 'utf8') <= 3_200, `AGENTS.md exceeds 3200B: ${Buffer.byteLength(agents, 'utf8')}`);
+  assert.ok(Buffer.byteLength(skill, 'utf8') <= 18_000, `SKILL.md exceeds 18000B: ${Buffer.byteLength(skill, 'utf8')}`);
+  assert.match(agyHost, /without launching a duplicate `research` subagent review pass/);
+  assert.match(agyHost, /\*\*at most 1\*\* fresh-context `research` review/);
+  assert.match(agyHost, /gemini-pro-orchestrator/);
+  assert.match(schema, /without duplicating a separate fresh-context `research` subagent pass/);
+  assert.match(promo, /never duplicating both/);
+  assert.match(read('README.md'), /### Upgrading to 2\.32\.0/);
+
+  // Vertex profile may explicitly opt into gemini-pro-orchestrator as recoveryFallbackModel.
+  assert.equal(
+    resolvePreferredWakeModel({}, { recoveryFallbackModel: 'gemini-pro-orchestrator' }),
+    'gemini-pro-orchestrator',
+  );
+
+  // emptyLineBrainstormMaxAttempts: 1 fires once and does NOT dodge-retry.
+  const t0 = Date.parse('2026-12-26T10:00:00Z');
+  const poId = 'po-cap-1';
+  const poTitle = 'Platform Product Owner';
+  const basePos = [{ title: poTitle, conversationId: poId, label: 'line:platform' }];
+  const makeInspections = (lastPlannerMs, lastTurnEndedQuietZeroSlot = true) => new Map([[poTitle, {
+    po: {
+      conversationId: poId,
+      lastPlannerMs,
+      lastActivityMs: lastPlannerMs,
+      isRunning: false,
+      consecutiveUnansweredWakes: 0,
+      lastTurnEndedQuietZeroSlot,
+    },
+    subSessions: [],
+  }]]);
+  const firstCap = evaluateGatekeeper({
+    config: {
+      repo: 'DOS/Ludy',
+      owner: 'JOY',
+      language: 'Vietnamese',
+      heartbeatActiveMinutes: 25,
+      heartbeatIdleMinutes: 180,
+      heartbeatDispatchMinutes: 25,
+      emptyLineBrainstorm: true,
+      emptyLineBrainstormMaxAttempts: 1,
+      pos: basePos,
+    },
+    poInspections: makeInspections(t0, true),
+    restartTimes: {},
+    openPrs: [],
+    openIssues: [],
+    prevState: {
+      poStates: {
+        [poId]: {
+          prFingerprints: {},
+          issueFingerprints: {},
+          lastNonIdleAtMs: t0 - 10 * 60_000,
+          emptyBrainstormSentAtMs: 0,
+          emptyBrainstormAttempts: 0,
+          wakePromptVersion: WAKE_PROMPT_VERSION,
+        },
+      },
+    },
+    nowMs: t0 + 30 * 60_000,
+  });
+  assert.equal(firstCap.actions.length, 1);
+  assert.match(firstCap.actions[0].reasons[0], /empty-brainstorm/);
+  assert.equal(firstCap.nextPoStates[poId].emptyBrainstormAttempts, 1);
+
+  const dodgedAfterCap = evaluateGatekeeper({
+    config: {
+      repo: 'DOS/Ludy',
+      owner: 'JOY',
+      language: 'Vietnamese',
+      heartbeatActiveMinutes: 25,
+      heartbeatIdleMinutes: 180,
+      heartbeatDispatchMinutes: 25,
+      emptyLineBrainstorm: true,
+      emptyLineBrainstormMaxAttempts: 1,
+      pos: basePos,
+    },
+    poInspections: makeInspections(t0 + 35 * 60_000, true),
+    restartTimes: {},
+    openPrs: [],
+    openIssues: [],
+    prevState: { poStates: firstCap.nextPoStates },
+    nowMs: t0 + 120 * 60_000,
+  });
+  assert.equal(dodgedAfterCap.actions[0].skipped, 'no-reason');
+  assert.equal(dodgedAfterCap.actions[0].reasons, undefined);
+
+  // emptyLineBrainstormMaxAttempts: 0 disables empty-brainstorm wakes even when emptyLineBrainstorm is true.
+  const zeroCap = evaluateGatekeeper({
+    config: {
+      repo: 'DOS/Ludy',
+      owner: 'JOY',
+      language: 'Vietnamese',
+      heartbeatActiveMinutes: 25,
+      heartbeatIdleMinutes: 180,
+      heartbeatDispatchMinutes: 25,
+      emptyLineBrainstorm: true,
+      emptyLineBrainstormMaxAttempts: 0,
+      pos: basePos,
+    },
+    poInspections: makeInspections(t0, true),
+    restartTimes: {},
+    openPrs: [],
+    openIssues: [],
+    prevState: {
+      poStates: {
+        [poId]: {
+          prFingerprints: {},
+          issueFingerprints: {},
+          lastNonIdleAtMs: t0 - 10 * 60_000,
+          emptyBrainstormSentAtMs: 0,
+          emptyBrainstormAttempts: 0,
+          wakePromptVersion: WAKE_PROMPT_VERSION,
+        },
+      },
+    },
+    nowMs: t0 + 30 * 60_000,
+  });
+  assert.equal(zeroCap.actions[0].skipped, 'no-reason');
+  assert.equal(zeroCap.actions[0].reasons, undefined);
 });

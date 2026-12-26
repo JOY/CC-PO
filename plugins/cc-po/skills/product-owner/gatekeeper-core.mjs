@@ -1365,14 +1365,19 @@ export function evaluateSignals({
       nextLastNonIdleAtMs = nowMs;
     }
 
+    const maxEmptyBrainstormAttempts = Number.isInteger(config?.emptyLineBrainstormMaxAttempts)
+      && config.emptyLineBrainstormMaxAttempts >= 0
+      ? config.emptyLineBrainstormMaxAttempts
+      : 3;
     const emptyBrainstormDodged = Boolean(
       nextEmptyBrainstormSentAtMs > 0
-      && nextEmptyBrainstormAttempts < 3
+      && nextEmptyBrainstormAttempts < maxEmptyBrainstormAttempts
       && lastPlannerMs > nextEmptyBrainstormSentAtMs
       && session?.lastTurnEndedQuietZeroSlot === true,
     );
     const emptyBrainstormEligible = Boolean(
       config?.emptyLineBrainstorm !== false
+      && maxEmptyBrainstormAttempts > 0
       && !poIsPaused
       && !poIsMaintenance
       && !hasWorkInFlight

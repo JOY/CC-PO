@@ -155,11 +155,14 @@ Production without duplicating static reviews:
    customer-facing UI PR, inspect rendered Desktop (`1440px`) and Mobile
    (`375px`) screenshots. Never accept a UI PR from a CSS/code diff alone.
 4. **Gate 4: De-duplicated Static Reviews.** Reserve full dual static review
-   (`codex review` + fresh-context reviewer + independent PO security review)
-   for high-risk/protected paths, promotions, and
+   (`codex review` + `claude-review --critical` + at most 1 fresh-context
+   reviewer + independent PO security review, never duplicated by both worker
+   and PO) for high-risk/protected paths, promotions, and
    production/security/billing/release specs, plans, ADRs, or runbooks. Normal
-   non-protected PRs use ONE focused fresh-context review + Visual UX Gate (if
-   UI) + CI/bots. Zero weakening of security, tenancy, or invariant suites.
+   non-protected PRs use ONE focused review (`claude-review --base <branch>`
+   where installed; fall back to 1 fresh-context `research` review only on
+   quota exhaustion, never duplicating both) + Visual UX Gate (if UI) +
+   CI/bots. Zero weakening of security, tenancy, or invariant suites.
 
 ## Runtime `Done = Prod Verified` Gate (Never Close Early)
 
