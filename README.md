@@ -1514,6 +1514,14 @@ Antigravity.
   - **Gate 3 (Visual UX Gate for UI PRs):** Inspect rendered Desktop (`1440px`) and Mobile (`375px`) screenshots before posting `PO acceptance` on any customer-facing UI PR (no CSS-diff-only acceptance).
   - **Gate 4 (De-duplicated Static Reviews):** Reserve full dual static review (`codex review` + fresh-context reviewer + independent PO security review) for high-risk/protected paths, promotions, and production/security/billing/release specs/runbooks; normal non-protected PRs use one focused fresh-context review + Visual UX (if UI) + CI/bots with zero security/invariant weakening.
 
+### Upgrading to 2.32.0
+
+- **De-duplicated `research` pre-PR reviews + `emptyLineBrainstormMaxAttempts` FinOps cap (`rules/AGENTS.md`, `skills/product-owner/SKILL.md`, `references/antigravity-host.md`, `config-schema.md`, `references/promotions-and-peers.md`, `gatekeeper-core.mjs`):**
+  - **Normal/`standard` PRs:** Run `claude-review --base <branch>` directly without launching a duplicate `research` subagent review pass (fall back to 1 fresh-context `research` review only when `claude-review` exits `2` / `QUOTA_EXHAUSTED` or is unavailable).
+  - **High-risk/`critical` & Production promotion PRs:** Run at most 1 fresh-context `research` review (`Model: "inherit"`) in parallel with `claude-review --critical` and `codex review` (never duplicated by both worker and PO).
+  - **100% `Model: "inherit"` retained:** Zero `Model: "flash"` downgrades for `research` or `self` subagents; Vertex profiles may configure Antigravity's `Orchestrator` Settings (`Gemini Neon High` + `Gemini Helium High`) and `recoveryFallbackModel: "gemini-pro-orchestrator"` in gatekeeper JSON.
+  - **Configurable brainstorm cap (`emptyLineBrainstormMaxAttempts`):** Gatekeeper JSON now accepts an optional non-negative integer `emptyLineBrainstormMaxAttempts` (default `3`; set `1` for core lines or `0` to disable alongside `emptyLineBrainstorm: false` for secondary lines) to stop repeated quiet-line brainstorm wakes.
+
 ## License
 
 [MIT](LICENSE)

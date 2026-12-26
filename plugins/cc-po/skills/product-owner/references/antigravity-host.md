@@ -99,7 +99,13 @@ Which model a sub-session gets, Orchestrator included: "Models and Orchestrator"
   `recoveryFallbackModel`), **ALWAYS select `gemini-4-neon-high`
   (`Gemini 4 Neon (High)`)** directly rather than Hydrogen or Orchestrator, and
   for `invoke_subagent` **ALWAYS pass `Model: "inherit"`** (never `pro`, `flash`,
-  or `flash_lite` / Hydrogen). An `agent_model` (or `Antigravity:` clause) naming
+  or `flash_lite` / Hydrogen). When a Vertex profile configures Antigravity's
+  `Orchestrator` Settings (`Orchestrator Model: Gemini Neon High`,
+  `Executor Model: Gemini Helium High`), `Model: "inherit"` continues to work
+  cleanly with zero `flash` downgrade (planning stays on Neon High while
+  execution offloads to Helium High), and a Vertex profile may explicitly opt in
+  to `recoveryFallbackModel: "gemini-pro-orchestrator"` in its gatekeeper JSON.
+  An `agent_model` (or `Antigravity:` clause) naming
   an Orchestrator or Neon id is met when the owner runs the PO on that choice;
   otherwise it is the mismatch case above. How Orchestrator, Carbon, Argon,
   Neon, and `inherit` rank against each other for the rule that `agent_model` is
@@ -165,31 +171,34 @@ Which model a sub-session gets, Orchestrator included: "Models and Orchestrator"
   changes materially, and fall back immediately to `research` subagent review
   without loop-retrying on quota exhaustion (keeping `subagent_effort` unchanged
   for in-process subagents).
-- **Parallel cross-model `claude-review` CLI (never sequential).** When
+- **Parallel cross-model `claude-review` CLI (never sequential).** De-duplicated
+  `research` in v2.32.0: when
   `claude-review` (`/Users/JOY/.local/bin/claude-review`, backed by the local
   multi-account Claude CLI profiles, strictly read-only) is installed on the
-  host, ALWAYS launch it **concurrently in parallel** on the same committed diff
-  alongside `research` subagent review and (for high-risk/`critical` or
-  Production promotion PRs) `codex review` — **never** run reviewers one after
-  another in sequence — so the PO or worker receives every model family's
-  verdict together and decides in one consolidated pass:
-  - **Normal/`standard` PRs:** launch `claude-review --base <branch>` (`sonnet`,
-    ~24s) in parallel with fresh-context `research` review (`Model: "inherit"`). Skip
+  host, run it on the committed diff **without duplicating unnecessary `research`
+  subagent review passes** (keeping **100% `Model: "inherit"`** on every
+  non-browser subagent — never downgrading `research` to a smaller tier):
+  - **Normal/`standard` PRs:** run `claude-review --base <branch>` (`sonnet`,
+    ~24s) directly without launching a duplicate `research` subagent review pass.
+    Only run a single fresh-context `research` review (`Model: "inherit"`) when
+    `claude-review` exits `2` (`QUOTA_EXHAUSTED`) or is unavailable. Skip
     `codex review`.
-  - **Normal high-risk/`critical` PRs:** launch all three in parallel on the same
+  - **Normal high-risk/`critical` PRs:** launch in parallel on the same
     committed diff — `claude-review --critical --base <branch>` (`opus`, ~46s),
     `codex review -c model_reasoning_effort=high --base <branch>` (`gpt-6.3-astra`),
-    and fresh-context `research` review (`Model: "inherit"`).
+    and **at most 1** fresh-context `research` review (`Model: "inherit"`), run
+    once across the PR (never duplicated by both worker and PO).
   - **Production promotions & ultra-sensitive changes** (Production `dev -> main`
     promotions, core auth/RLS, billing/money/ledger migrations, security/release
     runbooks): launch `claude-review --critical --base origin/<production_branch>`
     (`opus`), `codex review -c model_reasoning_effort=xhigh --base origin/<production_branch>`
-    (`gpt-6.3-astra`, `D-041`), and fresh-context `research` review (`Model: "inherit"`)
-    in parallel.
+    (`gpt-6.3-astra`, `D-041`), and **at most 1** fresh-context `research` review
+    (`Model: "inherit"`) in parallel.
   - Skip `claude-review` on trivial copy/docs-only PRs and post-PR delta fix
     rounds unless high-risk scope changes materially; on exit code `2`
     (`QUOTA_EXHAUSTED` across all local Claude profiles), disclose once and fall
-    back immediately to `research` subagent review without loop-retrying.
+    back immediately to `research` subagent review (`Model: "inherit"`) without
+    loop-retrying.
 - **Pre-PR Quality Gate & Post-CI P2/P3 Nit Freeze (v2.28.0, anti-rework guard):**
   - **No push-and-pray:** Before `gh pr create` or `gh pr ready`, sub-sessions MUST
     run scoped local checks cleanly (typecheck, lint/format, unit tests) AND
