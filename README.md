@@ -1527,6 +1527,11 @@ Antigravity.
 - **Align Antigravity slot-ceiling wording with gatekeeper `subSessionsNormal` (`rules/AGENTS.md`, `references/antigravity-host.md`):**
   - Replaced hardcoded *"Up to 5 concurrent sub-sessions"* instructions with *"Follow gatekeeper `subSessionsNormal` (3 core, 2 secondary, max 5; Claude 3)"* so active POs follow their configured `3`/`2`/`5` cap without adding a hard PreToolUse block (`DEFAULT_AGY_SUB_SESSIONS_NORMAL = 5` remains the fallback when unset).
 
+### Upgrading to 2.32.2
+
+- **Lower unchanged-backlog backoff cap from `360m` (6h) to `120m` (2h) (`gatekeeper-core.mjs`, `references/wake-ups.md`):**
+  - After `idleBacklogWakes >= 3` on an unchanged backlog signature, `safety-heartbeat (backlog)` now caps at `Math.min(hbIdleMin, Math.max(hbDispatchMin * 4, 120))` (`120m` = 2h instead of clamping up to `hbActiveMin`/`360m` = 6h), preventing POs waiting on external scheduled cron checks from sleeping 6 hours straight.
+
 ## License
 
 [MIT](LICENSE)

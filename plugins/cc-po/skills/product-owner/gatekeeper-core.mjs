@@ -1286,7 +1286,7 @@ export function evaluateSignals({
   // Signal 6: safety-heartbeat (replaces legacy quiet in multi-signal mode).
   // Gate on max(lastPlannerMs, prevSentAtMs) so a queued wake can never re-fire safety-heartbeat every 10m.
   // 5 tiers:
-  //   - backlog (0 healthy PRs, 0 subagents, >=1 dispatchable issue or stalled PR): 25m -> 50m -> 100m -> 360m
+  //   - backlog (0 healthy PRs, 0 subagents, >=1 dispatchable issue or stalled PR): 25m -> 50m -> 100m -> 120m
   //   - active (healthy open PRs or active subagents): 180m
   //   - empty-brainstorm (25m nudge after a line transitions to 0 PRs / 0 dispatchable / 0 ready-for-prod work without a popup; retries 50m -> 100m up to 3x if dodged with a quiet "⏳ 0/N" no-op; skips PAUSED & Maintenance Mode lines)
   //   - awaiting-prod-verify (30m nudge when check-in lists promoted main work awaiting live Production deploy verification before done:, even in Maintenance Mode)
@@ -1399,7 +1399,7 @@ export function evaluateSignals({
     } else if (hasDispatchableBacklog) {
       mode = 'backlog';
       if (prevIdleBacklogWakes >= 3) {
-        thresholdMin = Math.min(hbIdleMin, Math.max(hbActiveMin, 360));
+        thresholdMin = Math.min(hbIdleMin, Math.max(hbDispatchMin * 4, 120));
       } else {
         const stepFactor = 2 ** Math.min(2, prevIdleBacklogWakes);
         thresholdMin = Math.min(Math.max(hbDispatchMin, hbActiveMin), hbDispatchMin * stepFactor);

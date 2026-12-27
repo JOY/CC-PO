@@ -847,9 +847,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.32.1 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.32.1');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.32.1');
+test('the version is 2.32.2 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.32.2');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.32.2');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -4177,7 +4177,7 @@ test('2.20.0 action-forcing wakes, paused guard, waiting-for-user skip, and hard
   assert.match(claudeRes.wakeList[0].message, /Untriaged open issues \(no line:\* label, 1\): #2047/);
   assert.match(claudeRes.wakeList[0].message, /Ready-for-prod issues awaiting Production release \(1\): #1950/);
 
-  // 2) After 3 unchanged backlog wakes on WAKE_PROMPT_VERSION=2, threshold steps gently to 360m.
+  // 2) After 3 unchanged backlog wakes on WAKE_PROMPT_VERSION=2, threshold caps gently at 120m (v2.32.2).
   const rAfter3 = evaluateSignals({
     po: cfg.pos[0],
     session,
@@ -4190,11 +4190,11 @@ test('2.20.0 action-forcing wakes, paused guard, waiting-for-user skip, and hard
       wakePromptVersion: WAKE_PROMPT_VERSION,
     },
     config: cfg,
-    nowMs: t0 + 200 * 60_000,
+    nowMs: t0 + 110 * 60_000,
     multiSignal: true,
   });
-  assert.equal(rAfter3.shouldWake, false, '200m < 360m after 3 unchanged backlog wakes');
-  const rAfter3At365 = evaluateSignals({
+  assert.equal(rAfter3.shouldWake, false, '110m < 120m after 3 unchanged backlog wakes');
+  const rAfter3At125 = evaluateSignals({
     po: cfg.pos[0],
     session,
     subSessions: [],
@@ -4206,11 +4206,11 @@ test('2.20.0 action-forcing wakes, paused guard, waiting-for-user skip, and hard
       wakePromptVersion: WAKE_PROMPT_VERSION,
     },
     config: cfg,
-    nowMs: t0 + 365 * 60_000,
+    nowMs: t0 + 125 * 60_000,
     multiSignal: true,
   });
-  assert.equal(rAfter3At365.shouldWake, true);
-  assert.equal(rAfter3At365.signals.safetyHeartbeat?.thresholdMinutes, 360);
+  assert.equal(rAfter3At125.shouldWake, true);
+  assert.equal(rAfter3At125.signals.safetyHeartbeat?.thresholdMinutes, 120);
 
   // 3) Empty non-paused line waking on idle tier (725m) gets the proactive 3-5 item brainstorm directive.
   const agyEmpty = evaluateGatekeeper({
@@ -5392,6 +5392,7 @@ test('2.24.0 Antigravity gatekeeper defaults to 5 concurrent sub-sessions while 
   assert.match(read('plugins/cc-po/rules/AGENTS.md'), /Follow gatekeeper `subSessionsNormal` \(3 core, 2 secondary, max 5; Claude 3\)/);
   assert.match(read('README.md'), /### Upgrading to 2\.24\.0/);
   assert.match(read('README.md'), /### Upgrading to 2\.32\.1/);
+  assert.match(read('README.md'), /### Upgrading to 2\.32\.2/);
 });
 
 // 2.25.0: Quiet background turns, 3-event sub-session reporting, and anti-collapse Q&A.
