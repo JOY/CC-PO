@@ -114,8 +114,11 @@ import {
 } from '../plugins/cc-po/hooks/post-checkin-cap.mjs';
 import {
   classifyTurnStatus,
+  detectMissedAskQuestion,
+  evaluateMissedPopupStopGuard,
   extractConversationId,
   pruneStaleTurnStatus,
+  readLastPlannerResponse,
   recordTurnStatus,
   resolveEventName,
   runHook as runAgyTurnStatusHook,
@@ -847,9 +850,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.32.2 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.32.2');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.32.2');
+test('the version is 2.33.0 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.33.0');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.33.0');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -7586,4 +7589,135 @@ test('2.32.0 de-duplicates research reviews, adds emptyLineBrainstormMaxAttempts
   });
   assert.equal(zeroCap.actions[0].skipped, 'no-reason');
   assert.equal(zeroCap.actions[0].reasons, undefined);
+});
+
+test('2.33.0 Stop guard catches missed ask_question popups without looping or false positives', () => {
+  // Real One Spawn PO messages and common owner-approval prompts
+  assert.deepEqual(
+    detectMissedAskQuestion('Xong 4/4 PR.\n\nAnh chọn bước tiếp theo giúp em nhé:'),
+    { missed: true, signal: 'trailing-owner-choice' },
+  );
+  assert.deepEqual(
+    detectMissedAskQuestion('Cần đồng bộ WebGL v5.0.\n\nAnh chốt giúp em bước tiếp theo trong popup bên dưới nhé:'),
+    { missed: true, signal: 'popup-promise' },
+  );
+  assert.deepEqual(
+    detectMissedAskQuestion('📌 CẦN DUYỆT: chọn phương án deploy'),
+    { missed: true, signal: 'pending-approval-header' },
+  );
+  assert.deepEqual(
+    detectMissedAskQuestion('Anh muốn em triển khai cách nào?'),
+    { missed: true, signal: 'trailing-owner-choice' },
+  );
+
+  // Must NOT false-positive on recaps, quiet waits, or non-blocking prose
+  assert.equal(
+    detectMissedAskQuestion('⏳ 0/2 · Hệ thống xanh, chờ cron kế tiếp.').missed,
+    false,
+  );
+  assert.equal(
+    detectMissedAskQuestion('✅ XONG:\n📌 ĐÃ HỎI: Anh chọn hướng nào?\n✅ ANH CHỌN: Cách 1\n➡️ ĐÃ LÀM: xong.').missed,
+    false,
+  );
+  assert.equal(
+    detectMissedAskQuestion('Khi nào anh chốt hướng A hay B, anh nhắn em nhé.').missed,
+    false,
+  );
+
+  const dir = mkdtempSync(join(tmpdir(), 'ccpo-stop-guard-'));
+  try {
+    const transcriptPath = join(dir, 'transcript.jsonl');
+    const writeTranscript = (lastEv) => {
+      writeFileSync(
+        transcriptPath,
+        `${JSON.stringify({ type: 'USER_INPUT', content: 'status?' })}\n${JSON.stringify(lastEv)}\n`,
+        'utf8',
+      );
+    };
+
+    // Missed popup on clean NO_TOOL_CALL -> returns continue
+    writeTranscript({
+      type: 'PLANNER_RESPONSE',
+      content: 'Anh chốt giúp em bước tiếp theo trong popup bên dưới nhé:',
+      tool_calls: [],
+    });
+    assert.equal(readLastPlannerResponse(transcriptPath)?.type, 'PLANNER_RESPONSE');
+    const cont = evaluateMissedPopupStopGuard({
+      hookEventName: 'Stop',
+      terminationReason: 'NO_TOOL_CALL',
+      continuationActive: false,
+      transcriptPath,
+    });
+    assert.equal(cont?.decision, 'continue');
+    assert.match(cont?.reason || '', /ask_question/);
+
+    // Anti-loop: continuationActive === true -> null
+    assert.equal(
+      evaluateMissedPopupStopGuard({
+        hookEventName: 'Stop',
+        terminationReason: 'NO_TOOL_CALL',
+        continuationActive: true,
+        transcriptPath,
+      }),
+      null,
+    );
+
+    // Errors / canceled / non-NO_TOOL_CALL / quota -> null
+    for (const bad of [
+      { terminationReason: 'ERROR' },
+      { terminationReason: 'USER_CANCELED' },
+      { terminationReason: 'MAX_INVOCATIONS' },
+      { terminationReason: 'NO_TOOL_CALL', error: '429 quota exhausted' },
+    ]) {
+      assert.equal(
+        evaluateMissedPopupStopGuard({ hookEventName: 'Stop', continuationActive: false, transcriptPath, ...bad }),
+        null,
+      );
+    }
+
+    // Non-empty tool_calls -> null
+    writeTranscript({
+      type: 'PLANNER_RESPONSE',
+      content: 'Anh chốt giúp em bước tiếp theo trong popup bên dưới nhé:',
+      tool_calls: [{ name: 'ask_question' }],
+    });
+    assert.equal(
+      evaluateMissedPopupStopGuard({
+        hookEventName: 'Stop',
+        terminationReason: 'NO_TOOL_CALL',
+        continuationActive: false,
+        transcriptPath,
+      }),
+      null,
+    );
+
+    // Subprocess CLI smoke test (emits continue JSON and exits 0)
+    writeTranscript({
+      type: 'PLANNER_RESPONSE',
+      content: 'Anh chọn bước tiếp theo giúp em nhé:',
+      tool_calls: [],
+    });
+    const turnScript = join(root, 'plugins/cc-po/hooks/agy-turn-status.mjs');
+    const statusDir = join(dir, 'turn-status');
+    const res = spawnSync(process.execPath, [turnScript], {
+      input: JSON.stringify({
+        hookEventName: 'Stop',
+        conversationId: 'stop-guard-test-1',
+        terminationReason: 'NO_TOOL_CALL',
+        continuationActive: false,
+        transcriptPath,
+      }),
+      env: { ...process.env, CC_PO_TURN_STATUS_DIR: statusDir },
+      encoding: 'utf8',
+    });
+    assert.equal(res.status, 0);
+    const parsed = JSON.parse(res.stdout.trim());
+    assert.equal(parsed.decision, 'continue');
+    assert.match(parsed.reason, /trailing-owner-choice/);
+
+    // Verify README entry
+    assert.match(read('README.md'), /### Upgrading to 2\.33\.0/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
