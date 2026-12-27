@@ -98,7 +98,7 @@ backwards compatible:
      plus optional macOS alert) so quota recovery wakes the PO without spam or
      silent deadlocks.
   6. `safety-heartbeat` — 3-tier heartbeat: `backlog` (`60m -> 120m -> 180m`,
-     stepping to `360m` after 3 unchanged wakes) when `0` PRs & `0` subagents
+     stepping to `120m` after 3 unchanged wakes) when `0` PRs & `0` subagents
      are active yet unblocked/unclaimed/non-`ready-for-prod` issues exist;
      `gatekeeper_heartbeat_active_minutes` (`180` min by default) while the line
      has work in flight; and `gatekeeper_heartbeat_idle_minutes` (`720` min by
