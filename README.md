@@ -1532,6 +1532,12 @@ Antigravity.
 - **Lower unchanged-backlog backoff cap from `360m` (6h) to `120m` (2h) (`gatekeeper-core.mjs`, `references/wake-ups.md`):**
   - After `idleBacklogWakes >= 3` on an unchanged backlog signature, `safety-heartbeat (backlog)` now caps at `Math.min(hbIdleMin, Math.max(hbDispatchMin * 4, 120))` (`120m` = 2h instead of clamping up to `hbActiveMin`/`360m` = 6h), preventing POs waiting on external scheduled cron checks from sleeping 6 hours straight.
 
+### Upgrading to 2.33.0
+
+- **0-token missed-popup `Stop` guard (`hooks/agy-turn-status.mjs`):**
+  - On normal `Stop` completions (`NO_TOOL_CALL`, `status === "ok"`, `continuationActive !== true`), reads at most the last `64 KB` of `transcriptPath` and returns `{"decision":"continue","reason":...}` when the model promised a popup or ended asking the owner to choose/approve without calling `ask_question`.
+  - Anti-loop & zero-FP guards: fires at most once per turn (`continuationActive`), skips post-popup Q&A recaps (`📌 ĐÃ HỎI:` + `✅ ANH CHỌN:`), quiet waits (`⏳`), errors/quotas, and turns with non-empty `tool_calls`. Strictly fail-open.
+
 ## License
 
 [MIT](LICENSE)

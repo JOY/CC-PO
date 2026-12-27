@@ -6,7 +6,7 @@
 // Strictly fail-open: always writes valid JSON ({"decision":"allow"} for Stop,
 // {} for other events) to stdout and exits 0.
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -189,6 +189,103 @@ export function recordTurnStatus(payload, options = {}) {
   return { filePath, record };
 }
 
+const TURN_RECAP_ASKED_RE = /📌\s*\*{0,2}ĐÃ HỎI:/i;
+const TURN_RECAP_CHOSEN_RE = /✅\s*\*{0,2}ANH CHỌN:/i;
+const POPUP_PROMISE_RE = /(?:trong|ở|bên dưới|tại|qua)\s+popup|popup\s+(?:bên dưới|ngay bên dưới|sau đây|này|chọn|duyệt)|(?:gửi|mở|chọn\s+trong)\s+popup/i;
+const PENDING_APPROVAL_HEADER_RE = /📌\s*\*{0,2}CẦN DUYỆT\b/i;
+const TRAILING_OWNER_CHOICE_RES = [
+  /(?:anh|joy)\s+(?:chọn|chốt|duyệt|xác nhận|quyết định|bấm chọn)[^.!?\n]{0,120}(?:nhé|ạ)?\s*[:?]\s*$/i,
+  /(?:chọn|chốt|duyệt)\s+(?:bước tiếp theo|hướng xử lý|phương án|lựa chọn|option|giúp em)[^.!?\n]{0,100}(?:nhé|ạ)?\s*[:?]\s*$/i,
+  /anh\s+muốn\s+(?:em\s+)?(?:làm|chọn|xử lý|chạy|triển khai|đi theo|chỉnh)[^.!?\n]{0,140}\?\s*$/i,
+];
+
+export function detectMissedAskQuestion(text) {
+  if (typeof text !== 'string') return { missed: false, signal: null };
+  const trimmed = text.trim();
+  if (!trimmed) return { missed: false, signal: null };
+  if (trimmed.startsWith('⏳')) return { missed: false, signal: null };
+  if (TURN_RECAP_ASKED_RE.test(trimmed) && TURN_RECAP_CHOSEN_RE.test(trimmed)) {
+    return { missed: false, signal: null };
+  }
+
+  const tail600 = trimmed.slice(-600);
+  if (POPUP_PROMISE_RE.test(tail600)) {
+    return { missed: true, signal: 'popup-promise' };
+  }
+  if (PENDING_APPROVAL_HEADER_RE.test(trimmed)) {
+    return { missed: true, signal: 'pending-approval-header' };
+  }
+  const tail260 = trimmed.slice(-260);
+  if (TRAILING_OWNER_CHOICE_RES.some((re) => re.test(tail260))) {
+    return { missed: true, signal: 'trailing-owner-choice' };
+  }
+  return { missed: false, signal: null };
+}
+
+export function readLastPlannerResponse(transcriptPath, maxTailBytes = 65_536) {
+  if (typeof transcriptPath !== 'string' || !transcriptPath.trim()) return null;
+  let fd = null;
+  try {
+    const p = transcriptPath.trim();
+    if (!existsSync(p)) return null;
+    const size = statSync(p).size;
+    if (!Number.isFinite(size) || size <= 0) return null;
+    const len = Math.min(size, Math.max(1024, Number(maxTailBytes) || 65_536));
+    const offset = Math.max(0, size - len);
+    const buf = Buffer.allocUnsafe(len);
+    fd = openSync(p, 'r');
+    const bytesRead = readSync(fd, buf, 0, len, offset);
+    if (bytesRead <= 0) return null;
+    const chunk = buf.subarray(0, bytesRead).toString('utf8');
+    const lines = chunk.split('\n');
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = lines[i].trim();
+      if (!line || !line.includes('"PLANNER_RESPONSE"')) continue;
+      try {
+        const ev = JSON.parse(line);
+        if (ev && ev.type === 'PLANNER_RESPONSE') return ev;
+      } catch {
+        // Ignore truncated first line or malformed line.
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try { closeSync(fd); } catch { /* ignore */ }
+    }
+  }
+}
+
+export function evaluateMissedPopupStopGuard(payload) {
+  if (!payload || typeof payload !== 'object') return null;
+  if (resolveEventName(payload) !== 'Stop') return null;
+  if (classifyTurnStatus(payload) !== 'ok') return null;
+  if (payload.continuationActive === true) return null;
+
+  const rawReason = String(payload.terminationReason ?? payload.termination_reason ?? '')
+    .trim()
+    .replace(/^EXECUTOR_TERMINATION_REASON_/i, '')
+    .toUpperCase();
+  if (rawReason && rawReason !== 'NO_TOOL_CALL') return null;
+
+  const transcriptPath = String(payload.transcriptPath ?? payload.transcript_path ?? '').trim();
+  if (!transcriptPath) return null;
+
+  const lastEv = readLastPlannerResponse(transcriptPath);
+  if (!lastEv) return null;
+  if (Array.isArray(lastEv.tool_calls) && lastEv.tool_calls.length > 0) return null;
+
+  const { missed, signal } = detectMissedAskQuestion(lastEv.content || '');
+  if (!missed) return null;
+
+  return {
+    decision: 'continue',
+    reason: `CC-PO Stop guard (v2.33.0, ${signal}): Your last message promised a popup or asked the owner to choose/approve without calling \`ask_question\`. Call \`ask_question\` NOW in this turn (never end with plain text asking JOY to decide).`,
+  };
+}
+
 export function runHook(rawStdin, options = {}) {
   let payload = {};
   try {
@@ -202,7 +299,16 @@ export function runHook(rawStdin, options = {}) {
   } catch {
     // Fail-open: never disrupt Antigravity turn completion.
   }
-  return event === 'Stop' ? { decision: 'allow' } : {};
+  if (event === 'Stop') {
+    try {
+      const continueRes = evaluateMissedPopupStopGuard(payload);
+      if (continueRes) return continueRes;
+    } catch {
+      // Fail-open: fall back to allow on any unexpected error.
+    }
+    return { decision: 'allow' };
+  }
+  return {};
 }
 
 function isMain() {
