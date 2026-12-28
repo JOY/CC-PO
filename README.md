@@ -1538,6 +1538,12 @@ Antigravity.
   - On normal `Stop` completions (`NO_TOOL_CALL`, `status === "ok"`, `continuationActive !== true`), reads at most the last `64 KB` of `transcriptPath` and returns `{"decision":"continue","reason":...}` when the model promised a popup or ended asking the owner to choose/approve without calling `ask_question`.
   - Anti-loop & zero-FP guards: fires at most once per turn (`continuationActive`), skips post-popup Q&A recaps (`📌 ĐÃ HỎI:` + `✅ ANH CHỌN:`), quiet waits (`⏳`), errors/quotas, and turns with non-empty `tool_calls`. Strictly fail-open.
 
+### Upgrading to 2.33.1
+
+- **Wake POs on unattended `CLEAN`/`UNSTABLE` PRs idle `>= 60m` (`gatekeeper-core.mjs`, `agy-gatekeeper.mjs`, `claude-gatekeeper-eval.mjs`):**
+  - Open `CLEAN`/`UNSTABLE` PRs with `ci.fail === 0`, `ci.pending === 0`, and `updatedAt >= staleReadyPrMinutes` (default `60m`) are now classified into `stalledPrs` (`staleReady: true`, `ready-idle`) instead of `healthyInFlightPrs`, so the gatekeeper uses the `backlog` cadence (`25–60m`, capped at `120m`) instead of sleeping `180m` (3 hours) when waiting on a stand-in review timeout.
+  - Fresh `CLEAN` PRs (`< 60m`), PRs with running CI (`pending > 0`), `blocked`/`owner-action` PRs, and PRs with active subagents remain on the `180m` active cadence.
+
 ## License
 
 [MIT](LICENSE)

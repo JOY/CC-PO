@@ -20,6 +20,7 @@ import {
   DEFAULT_HEARTBEAT_DISPATCHABLE_MINUTES,
   DEFAULT_HIGH_CONTEXT_TOKENS,
   DEFAULT_MODEL_DRIFT_COOLDOWN_MINUTES,
+  DEFAULT_STALE_READY_PR_MINUTES,
   extractIssueLabelsFromFingerprint,
   extractTrackedPrNumbers,
   hasPendingProdVerifyCheckIn,
@@ -850,9 +851,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.33.0 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.33.0');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.33.0');
+test('the version is 2.33.1 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.33.1');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.33.1');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -7720,4 +7721,120 @@ test('2.33.0 Stop guard catches missed ask_question popups without looping or fa
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('2.33.1 treats unattended CLEAN/UNSTABLE PRs idle >= 60m (0 pending CI) as stalledPrs on backlog cadence', () => {
+  assert.equal(DEFAULT_STALE_READY_PR_MINUTES, 60);
+  const t0 = Date.parse('2026-12-28T00:00:00Z');
+  const po = { title: 'Growth & Teamwork Product Owner', conversationId: 'po-ready-idle', labels: ['line:crm-marketing'] };
+  const session = {
+    conversationId: po.conversationId,
+    lastPlannerMs: t0 - 30 * 60_000,
+    lastActivityMs: t0 - 30 * 60_000,
+    isRunning: false,
+    consecutiveUnansweredWakes: 0,
+  };
+  const cfg = {
+    repo: 'DOS/Ludy',
+    owner: 'JOY',
+    heartbeatDispatchableMinutes: 25,
+    heartbeatActiveMinutes: 180,
+    heartbeatIdleMinutes: 720,
+    pos: [po],
+  };
+  const greenCheck = [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }];
+  const pendingCheck = [{ name: 'ci', status: 'IN_PROGRESS', conclusion: null }];
+  const makePrevState = (pr) => ({
+    prFingerprints: { [String(pr.number)]: buildPrFingerprint(pr) },
+    issueFingerprints: {},
+    wakePromptVersion: WAKE_PROMPT_VERSION,
+  });
+
+  // 1) CLEAN PR, 0 pending CI, updated 120m ago -> enters stalledPrs (staleReady: true), wakes at 30m backlog cadence!
+  const staleReadyPr = {
+    number: 13347,
+    mergeStateStatus: 'CLEAN',
+    reviewDecision: 'APPROVED',
+    labels: [{ name: 'line:crm-marketing' }],
+    updatedAt: new Date(t0 - 120 * 60_000).toISOString(),
+    statusCheckRollup: greenCheck,
+    comments: [],
+  };
+  const rStale = evaluateSignals({
+    po,
+    session,
+    subSessions: [],
+    openPrs: [staleReadyPr],
+    openIssues: [],
+    prevPoState: makePrevState(staleReadyPr),
+    config: cfg,
+    nowMs: t0,
+    multiSignal: true,
+  });
+  assert.equal(rStale.shouldWake, true);
+  assert.equal(rStale.signals.safetyHeartbeat?.mode, 'backlog');
+  assert.equal(rStale.stalledPrs.length, 1);
+  assert.equal(rStale.stalledPrs[0].staleReady, true);
+
+  // 2) Fresh CLEAN PR (updated 20m ago) -> stays on 180m active tier (no wake at 30m).
+  const freshPr = { ...staleReadyPr, updatedAt: new Date(t0 - 20 * 60_000).toISOString() };
+  const rFresh = evaluateSignals({
+    po,
+    session,
+    subSessions: [],
+    openPrs: [freshPr],
+    openIssues: [],
+    prevPoState: makePrevState(freshPr),
+    config: cfg,
+    nowMs: t0,
+    multiSignal: true,
+  });
+  assert.equal(rFresh.shouldWake, false);
+  assert.equal(rFresh.stalledPrs.length, 0);
+
+  // 3) CLEAN PR with pending CI -> stays on 180m active tier.
+  const pendingPr = { ...staleReadyPr, statusCheckRollup: pendingCheck };
+  const rPending = evaluateSignals({
+    po,
+    session,
+    subSessions: [],
+    openPrs: [pendingPr],
+    openIssues: [],
+    prevPoState: makePrevState(pendingPr),
+    config: cfg,
+    nowMs: t0,
+    multiSignal: true,
+  });
+  assert.equal(rPending.shouldWake, false);
+  assert.equal(rPending.stalledPrs.length, 0);
+
+  // 4) Blocked or owner-action CLEAN PR -> stays quiet (not stalled).
+  const blockedPr = { ...staleReadyPr, labels: [{ name: 'line:crm-marketing' }, { name: 'blocked' }] };
+  const rBlocked = evaluateSignals({
+    po,
+    session,
+    subSessions: [],
+    openPrs: [blockedPr],
+    openIssues: [],
+    prevPoState: makePrevState(blockedPr),
+    config: cfg,
+    nowMs: t0,
+    multiSignal: true,
+  });
+  assert.equal(rBlocked.shouldWake, false);
+  assert.equal(rBlocked.stalledPrs.length, 0);
+
+  // 5) Prompt includes `ready-idle` label via evaluateGatekeeper.
+  const gkRes = evaluateGatekeeper({
+    config: cfg,
+    poInspections: new Map([[po.title, { po: session, subSessions: [] }]]),
+    restartTimes: {},
+    openPrs: [staleReadyPr],
+    openIssues: [],
+    prevState: { poStates: { [po.conversationId]: makePrevState(staleReadyPr) } },
+    nowMs: t0,
+  });
+  assert.match(gkRes.actions[0].message, /#13347 \(CLEAN, ready-idle\)/);
+  assert.match(gkRes.actions[0].message, /merge\/stand-in review ready PRs/);
+  assert.match(read('README.md'), /### Upgrading to 2\.33\.1/);
 });

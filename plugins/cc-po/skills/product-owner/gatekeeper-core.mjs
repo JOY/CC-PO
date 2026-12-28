@@ -13,6 +13,7 @@ export const DEFAULT_SUBAGENT_STALL_MINUTES = 30;
 export const DEFAULT_SUBAGENT_COOLDOWN_MINUTES = 120;
 export const DEFAULT_MODEL_DRIFT_COOLDOWN_MINUTES = 120;
 export const DEFAULT_ISSUE_COOLDOWN_MINUTES = 30;
+export const DEFAULT_STALE_READY_PR_MINUTES = 60;
 export const DEFAULT_SUB_SESSIONS_NORMAL = 3;
 export const DEFAULT_BACKOFF_BASE_MINUTES = 60;
 export const DEFAULT_BACKOFF_MAX_MINUTES = 120;
@@ -814,6 +815,7 @@ export function evaluateSignals({
       return !hasAnyLineLabel && trackedPrSet.has(pr.number);
     });
     readyPrs = ownPrs.filter((pr) => pr.mergeStateStatus === 'CLEAN' || pr.mergeStateStatus === 'UNSTABLE');
+    const staleReadyPrMinutes = positiveInt(config?.staleReadyPrMinutes, DEFAULT_STALE_READY_PR_MINUTES);
     for (const pr of ownPrs) {
       currentPrFingerprints[String(pr.number)] = buildPrFingerprint(pr);
       const prLabels = normalizeLabelNames(pr.labels);
@@ -822,15 +824,24 @@ export function evaluateSignals({
       const mergeState = String(pr.mergeStateStatus ?? '').toUpperCase();
       const reviewDecision = String(pr.reviewDecision ?? '').toUpperCase();
       const ci = summarizeStatusChecks(pr.statusCheckRollup);
+      const prUpdatedMs = parseTimeMs(pr.updatedAt) ?? 0;
+      const isStaleReadyPr = !prIsBlocked
+        && !prIsOwnerHeld
+        && (mergeState === 'CLEAN' || mergeState === 'UNSTABLE')
+        && ci.fail === 0
+        && ci.pending === 0
+        && prUpdatedMs > 0
+        && (nowMs - prUpdatedMs) >= staleReadyPrMinutes * 60_000;
       const isStalledPr = !prIsBlocked
         && !prIsOwnerHeld
-        && (mergeState === 'DIRTY' || reviewDecision === 'CHANGES_REQUESTED' || ci.fail > 0);
+        && (mergeState === 'DIRTY' || reviewDecision === 'CHANGES_REQUESTED' || ci.fail > 0 || isStaleReadyPr);
       if (isStalledPr) {
         stalledPrs.push({
           number: pr.number,
           mergeStateStatus: mergeState || 'UNKNOWN',
           reviewDecision: reviewDecision || null,
           ciFail: ci.fail,
+          staleReady: isStaleReadyPr,
         });
       } else {
         healthyInFlightPrs.push(pr);
