@@ -526,10 +526,11 @@ function buildWakeMessage({ po, config, evalResult, restartTimes, nowIso, useMul
         const flags = [pr.mergeStateStatus];
         if (pr.reviewDecision === 'CHANGES_REQUESTED') flags.push('CHANGES_REQUESTED');
         if (pr.ciFail > 0) flags.push(`CI fail:${pr.ciFail}`);
+        if (pr.staleReady) flags.push('ready-idle');
         return `#${pr.number} (${flags.join(', ')})`;
       }).join(', ');
       const extra = stalledPrs.length > 6 ? `, +${stalledPrs.length - 6} more` : '';
-      message += ` Stalled/unhealthy open PRs with ${activeSubCount} active sub-sessions (${stalledPrs.length}): ${detail}${extra}. Action required: rebase/fix CI, close obsolete PRs, or label blocked/owner-action instead of idling.`;
+      message += ` Stalled/unhealthy open PRs with ${activeSubCount} active sub-sessions (${stalledPrs.length}): ${detail}${extra}. Action required: merge/stand-in review ready PRs, rebase/fix CI, close obsolete PRs, or label blocked/owner-action instead of idling.`;
     }
     if (
       dispatchableBacklogNumbers.length > 0
