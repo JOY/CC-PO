@@ -1548,7 +1548,7 @@ Antigravity.
 
 - **Fix `BLOCKED`/`BEHIND` and `blocked`/`owner-action` PR dead-zone (`gatekeeper-core.mjs`, `agy-gatekeeper.mjs`, `claude-gatekeeper-eval.mjs`):**
   - Open `BLOCKED`/`BEHIND` PRs with `ci.fail === 0`, `ci.pending === 0`, no `blocked`/`owner-action` label, and `updatedAt >= staleReadyPrMinutes` (default `60m`) are now classified into `stalledPrs` (`staleBlocked: true`, `blocked-idle`) instead of `healthyInFlightPrs`, waking the PO on the `backlog` cadence (`25m -> 50m -> 100m -> 120m`) instead of sleeping `180m`.
-  - Explicitly labeled `blocked`/`owner-action` PRs enter neither `stalledPrs` nor `healthyInFlightPrs`, so they do not nag AND do not freeze `emptyLineBrainstorm` when the PO has `0` active subagents and `0` dispatchable issues.
+  - Explicitly labeled `blocked`/`owner-action` PRs enter neither `stalledPrs` nor `healthyInFlightPrs`, so they do not nag AND do not freeze `emptyLineBrainstorm` when the PO has `0` active subagents and `0` dispatchable issues (and fall back to the `720m` idle tier once brainstorm completes, matching `blocked`/`owner-action` issues).
   - Fresh `BLOCKED`/`BEHIND` PRs (`< 60m`) or PRs with running CI (`pending > 0`) remain in `healthyInFlightPrs` (`180m` active cadence).
 
 ## License

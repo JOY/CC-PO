@@ -7974,6 +7974,26 @@ test('2.33.2 wakes POs on unattended BLOCKED/BEHIND PRs idle >= 60m and does not
     assert.equal(rHeld.signals.safetyHeartbeat?.mode, 'empty-brainstorm', `${holdLabel} PR must allow empty-brainstorm`);
   }
 
-  // 5) README documents 2.33.2 upgrade.
+  // 5) PR labeled `in-progress` with pending CI stays in healthyInFlightPrs (does NOT trigger 25m empty-brainstorm).
+  const inProgressPr = {
+    ...staleBlockedPr,
+    labels: [{ name: 'line:client' }, { name: 'in-progress' }],
+    statusCheckRollup: pendingCheck,
+  };
+  const rInProgress = evaluateSignals({
+    po,
+    session,
+    subSessions: [],
+    openPrs: [inProgressPr],
+    openIssues: [],
+    prevPoState: makePrevState(inProgressPr, { lastNonIdleAtMs: t0 - 60 * 60_000 }),
+    config: cfg,
+    nowMs: t0,
+    multiSignal: true,
+  });
+  assert.equal(rInProgress.stalledPrs.length, 0);
+  assert.equal(rInProgress.shouldWake, false, 'in-progress PR with pending CI must remain in healthyInFlightPrs');
+
+  // 6) README documents 2.33.2 upgrade.
   assert.match(read('README.md'), /### Upgrading to 2\.33\.2/);
 });

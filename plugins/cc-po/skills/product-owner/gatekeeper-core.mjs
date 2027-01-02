@@ -38,6 +38,7 @@ const PASS_CONCLUSIONS = new Set(['SUCCESS', 'NEUTRAL', 'SKIPPED']);
 const PENDING_STATES = new Set(['PENDING', 'QUEUED', 'IN_PROGRESS', 'EXPECTED', 'WAITING', 'REQUESTED']);
 const PR_ATTENTION_STATUSES = new Set(['CLEAN', 'UNSTABLE', 'CHANGES_REQUESTED', 'DIRTY']);
 const BLOCKED_ISSUE_LABEL_RE = /^(?:blocked|status:blocked|on-hold|waiting|in-progress|claimed)$/i;
+const PR_BLOCKED_LABEL_RE = /^(?:blocked|status:blocked|on-hold|waiting)$/i;
 const OWNER_HOLD_LABEL_RE = /^(?:owner[-_]?action|waiting[-_]?owner|needs[-_]?owner|on[-_]?hold|hold|wontfix|duplicate|invalid)$/i;
 const PROPOSED_ISSUE_LABEL_RE = /^(?:proposed|status:proposed|backlog[-_]?seed)$/i;
 const READY_FOR_PROD_LABEL_RE = /^ready[-_ ]?for[-_ ]?prod$/i;
@@ -819,7 +820,7 @@ export function evaluateSignals({
     for (const pr of ownPrs) {
       currentPrFingerprints[String(pr.number)] = buildPrFingerprint(pr);
       const prLabels = normalizeLabelNames(pr.labels);
-      const prIsBlocked = prLabels.some((l) => BLOCKED_ISSUE_LABEL_RE.test(l));
+      const prIsBlocked = prLabels.some((l) => PR_BLOCKED_LABEL_RE.test(l));
       const prIsOwnerHeld = prLabels.some((l) => OWNER_HOLD_LABEL_RE.test(l));
       const mergeState = String(pr.mergeStateStatus ?? '').toUpperCase();
       const reviewDecision = String(pr.reviewDecision ?? '').toUpperCase();
