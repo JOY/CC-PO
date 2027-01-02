@@ -851,9 +851,9 @@ test('the gatekeeper keys and po_wake are checked, and po_watchdog is an alias f
   assert.match(schema, /\| `po_watchdog` \| none \| The earlier name of `po_wake`/);
 });
 
-test('the version is 2.33.1 and the README describes the gatekeeper and Antigravity subagents', () => {
-  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.33.1');
-  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.33.1');
+test('the version is 2.33.2 and the README describes the gatekeeper and Antigravity subagents', () => {
+  assert.equal(JSON.parse(read('plugins/cc-po/.claude-plugin/plugin.json')).version, '2.33.2');
+  assert.equal(JSON.parse(read('plugins/cc-po/plugin.json')).version, '2.33.2');
   const readme = flatten(read('README.md').replace(/\r\n/g, '\n'));
   assert.match(readme, /### Upgrading to 2\.6\.0/);
   assert.match(readme, /### Upgrading to 2\.7\.0/);
@@ -2234,7 +2234,7 @@ test('2.18.0 gatekeeper-core: evaluateSignals covers all 6 signals, cooldowns, b
     po,
     session: idle200mSession,
     subSessions: [],
-    openPrs: [{ number: 55, labels: [{ name: 'line:core' }], mergeStateStatus: 'BLOCKED', updatedAt: new Date(baseMs - 250 * 60_000).toISOString() }],
+    openPrs: [{ number: 55, labels: [{ name: 'line:core' }], mergeStateStatus: 'BLOCKED', updatedAt: new Date(baseMs - 250 * 60_000).toISOString(), statusCheckRollup: [{ name: 'ci', status: 'IN_PROGRESS', conclusion: null }] }],
     openIssues: [],
     nowMs: baseMs,
     multiSignal: true,
@@ -3700,7 +3700,7 @@ test('2.18.0 live bugfix #3: queued wakes trigger state-based backoff, gate safe
     reviewDecision: '',
     headRefOid: 'aaa111',
     updatedAt: '2026-11-22T00:00:00Z',
-    statusCheckRollup: [],
+    statusCheckRollup: [{ name: 'ci', status: 'IN_PROGRESS', conclusion: null }],
     comments: [],
   }];
   const tPlanner = Date.parse('2026-11-22T00:50:00Z');
@@ -7837,4 +7837,221 @@ test('2.33.1 treats unattended CLEAN/UNSTABLE PRs idle >= 60m (0 pending CI) as 
   assert.match(gkRes.actions[0].message, /#13347 \(CLEAN, ready-idle\)/);
   assert.match(gkRes.actions[0].message, /merge\/stand-in review ready PRs/);
   assert.match(read('README.md'), /### Upgrading to 2\.33\.1/);
+});
+
+test('2.33.2 wakes POs on unattended BLOCKED/BEHIND PRs idle >= 60m and does not let blocked/owner-action PRs freeze emptyLineBrainstorm', () => {
+  const t0 = Date.parse('2027-01-02T05:00:00Z');
+  const po = { title: 'One Spawn Product Owner', conversationId: 'po-blocked-idle', labels: ['line:client', 'line:server'] };
+  const session = {
+    conversationId: po.conversationId,
+    lastPlannerMs: t0 - 30 * 60_000,
+    lastActivityMs: t0 - 30 * 60_000,
+    isRunning: false,
+    consecutiveUnansweredWakes: 0,
+  };
+  const cfg = {
+    repo: 'DOS/One-Spawn',
+    owner: 'JOY',
+    heartbeatDispatchableMinutes: 25,
+    heartbeatActiveMinutes: 180,
+    heartbeatIdleMinutes: 720,
+    emptyLineBrainstorm: true,
+    emptyLineBrainstormMaxAttempts: 3,
+    pos: [po],
+  };
+  const greenCheck = [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }];
+  const pendingCheck = [{ name: 'ci', status: 'IN_PROGRESS', conclusion: null }];
+  const makePrevState = (pr, extra = {}) => ({
+    prFingerprints: { [String(pr.number)]: buildPrFingerprint(pr) },
+    issueFingerprints: {},
+    wakePromptVersion: WAKE_PROMPT_VERSION,
+    ...extra,
+  });
+
+  // 1) Unattended BLOCKED PR idle >= 60m (0 pending CI, 0 fail CI, no blocked/owner-action label) -> stalledPrs (staleBlocked: true), wakes on backlog cadence with `blocked-idle`.
+  const staleBlockedPr = {
+    number: 1704,
+    mergeStateStatus: 'BLOCKED',
+    reviewDecision: 'REVIEW_REQUIRED',
+    labels: [{ name: 'line:client' }],
+    updatedAt: new Date(t0 - 120 * 60_000).toISOString(),
+    statusCheckRollup: greenCheck,
+    comments: [],
+  };
+  const rBlockedStale = evaluateSignals({
+    po,
+    session,
+    subSessions: [],
+    openPrs: [staleBlockedPr],
+    openIssues: [],
+    prevPoState: makePrevState(staleBlockedPr),
+    config: cfg,
+    nowMs: t0,
+    multiSignal: true,
+  });
+  assert.equal(rBlockedStale.shouldWake, true);
+  assert.equal(rBlockedStale.signals.safetyHeartbeat?.mode, 'backlog');
+  assert.equal(rBlockedStale.stalledPrs.length, 1);
+  assert.equal(rBlockedStale.stalledPrs[0].staleBlocked, true);
+  assert.equal(rBlockedStale.stalledPrs[0].staleReady, false);
+
+  const gkRes = evaluateGatekeeper({
+    config: cfg,
+    poInspections: new Map([[po.title, { po: session, subSessions: [] }]]),
+    restartTimes: {},
+    openPrs: [staleBlockedPr],
+    openIssues: [],
+    prevState: { poStates: { [po.conversationId]: makePrevState(staleBlockedPr) } },
+    nowMs: t0,
+  });
+  assert.match(gkRes.actions[0].message, /#1704 \(BLOCKED, blocked-idle\)/);
+
+  // 2) Unattended BEHIND PR idle >= 60m (0 pending CI) -> also enters stalledPrs (staleBlocked: true).
+  const staleBehindPr = { ...staleBlockedPr, number: 1709, mergeStateStatus: 'BEHIND' };
+  const rBehindStale = evaluateSignals({
+    po,
+    session,
+    subSessions: [],
+    openPrs: [staleBehindPr],
+    openIssues: [],
+    prevPoState: makePrevState(staleBehindPr),
+    config: cfg,
+    nowMs: t0,
+    multiSignal: true,
+  });
+  assert.equal(rBehindStale.shouldWake, true);
+  assert.equal(rBehindStale.signals.safetyHeartbeat?.mode, 'backlog');
+  assert.equal(rBehindStale.stalledPrs.length, 1);
+  assert.equal(rBehindStale.stalledPrs[0].staleBlocked, true);
+
+  // 3) Fresh BLOCKED PR (20m old) and BLOCKED PR with pending CI -> stay in healthyInFlightPrs (no wake at 30m).
+  const freshBlockedPr = { ...staleBlockedPr, updatedAt: new Date(t0 - 20 * 60_000).toISOString() };
+  const rFreshBlocked = evaluateSignals({
+    po,
+    session,
+    subSessions: [],
+    openPrs: [freshBlockedPr],
+    openIssues: [],
+    prevPoState: makePrevState(freshBlockedPr),
+    config: cfg,
+    nowMs: t0,
+    multiSignal: true,
+  });
+  assert.equal(rFreshBlocked.shouldWake, false);
+  assert.equal(rFreshBlocked.stalledPrs.length, 0);
+
+  const pendingBlockedPr = { ...staleBlockedPr, statusCheckRollup: pendingCheck };
+  const rPendingBlocked = evaluateSignals({
+    po,
+    session,
+    subSessions: [],
+    openPrs: [pendingBlockedPr],
+    openIssues: [],
+    prevPoState: makePrevState(pendingBlockedPr),
+    config: cfg,
+    nowMs: t0,
+    multiSignal: true,
+  });
+  assert.equal(rPendingBlocked.shouldWake, false);
+  assert.equal(rPendingBlocked.stalledPrs.length, 0);
+
+  // 4) Explicitly labeled `blocked` or `owner-action` PR (including CLEAN/UNSTABLE) does NOT enter stalledPrs or readyPrs,
+  // records heldPrNumbers, and triggers full EMPTY-LINE BRAINSTORM REQUIRED in both Agy and Claude message builders.
+  for (const mergeStateStatus of ['BLOCKED', 'CLEAN', 'UNSTABLE']) {
+    for (const holdLabel of ['blocked', 'owner-action']) {
+      const heldPr = { ...staleBlockedPr, mergeStateStatus, labels: [{ name: 'line:client' }, { name: holdLabel }] };
+      const rHeld = evaluateSignals({
+        po,
+        session,
+        subSessions: [],
+        openPrs: [heldPr],
+        openIssues: [],
+        prevPoState: makePrevState(heldPr, { lastNonIdleAtMs: t0 - 60 * 60_000 }),
+        config: cfg,
+        nowMs: t0,
+        multiSignal: true,
+      });
+      assert.equal(rHeld.stalledPrs.length, 0, `${mergeStateStatus}/${holdLabel} PR must not enter stalledPrs`);
+      assert.deepEqual(rHeld.heldPrNumbers, [heldPr.number], `${mergeStateStatus}/${holdLabel} PR must record heldPrNumbers`);
+      assert.deepEqual(rHeld.readyPrs, [], `${mergeStateStatus}/${holdLabel} PR must be excluded from readyPrs`);
+      assert.equal(rHeld.shouldWake, true, `${mergeStateStatus}/${holdLabel} PR must not freeze emptyLineBrainstorm`);
+      assert.equal(rHeld.signals.safetyHeartbeat?.mode, 'empty-brainstorm', `${mergeStateStatus}/${holdLabel} PR must allow empty-brainstorm`);
+
+      const agyHeldGk = evaluateGatekeeper({
+        config: cfg,
+        poInspections: new Map([[po.title, { po: session, subSessions: [] }]]),
+        restartTimes: {},
+        openPrs: [heldPr],
+        openIssues: [],
+        prevState: { poStates: { [po.conversationId]: makePrevState(heldPr, { lastNonIdleAtMs: t0 - 60 * 60_000 }) } },
+        nowMs: t0,
+      });
+      assert.match(agyHeldGk.actions[0].message, /EMPTY-LINE BRAINSTORM REQUIRED/);
+      assert.match(agyHeldGk.actions[0].message, /0 actionable open PRs \(held: #1704\)/);
+      assert.match(agyHeldGk.actions[0].message, /Ready PRs of your line: none\./);
+      assert.doesNotMatch(agyHeldGk.actions[0].message, /Ready PRs of your line:[^.]*#1704/);
+
+      const claudeHeldGk = evaluateClaudeGatekeeper({
+        repo: cfg.repo,
+        config: cfg,
+        pos: [po],
+        sessions: [{
+          session_id: po.conversationId,
+          title: po.title,
+          status: 'idle',
+          last_activity_at: new Date(session.lastPlannerMs).toISOString(),
+          last_turn_at: new Date(session.lastPlannerMs).toISOString(),
+        }],
+        restartTimes: {},
+        openPrs: [heldPr],
+        openIssues: [],
+        prevState: { poStates: { [po.conversationId]: makePrevState(heldPr, { lastNonIdleAtMs: t0 - 60 * 60_000 }) } },
+        nowMs: t0,
+      });
+      assert.equal(claudeHeldGk.wakeList.length, 1);
+      assert.match(claudeHeldGk.wakeList[0].message, /EMPTY-LINE BRAINSTORM REQUIRED/);
+      assert.match(claudeHeldGk.wakeList[0].message, /0 actionable open PRs \(held: #1704\)/);
+      assert.match(claudeHeldGk.wakeList[0].message, /Ready PRs of your line: none\./);
+      assert.doesNotMatch(claudeHeldGk.wakeList[0].message, /Ready PRs of your line:[^.]*#1704/);
+    }
+  }
+
+  // 4b) Stale BLOCKED PR with statusCheckRollup: undefined (midFields fallback) must NOT be treated as finished CI.
+  const noRollupBlockedPr = { ...staleBlockedPr, statusCheckRollup: undefined };
+  const rNoRollup = evaluateSignals({
+    po,
+    session,
+    subSessions: [],
+    openPrs: [noRollupBlockedPr],
+    openIssues: [],
+    prevPoState: makePrevState(noRollupBlockedPr),
+    config: cfg,
+    nowMs: t0,
+    multiSignal: true,
+  });
+  assert.equal(rNoRollup.stalledPrs.length, 0);
+  assert.equal(rNoRollup.shouldWake, false);
+
+  // 5) PR labeled `in-progress` with pending CI stays in healthyInFlightPrs (does NOT trigger 25m empty-brainstorm).
+  const inProgressPr = {
+    ...staleBlockedPr,
+    labels: [{ name: 'line:client' }, { name: 'in-progress' }],
+    statusCheckRollup: pendingCheck,
+  };
+  const rInProgress = evaluateSignals({
+    po,
+    session,
+    subSessions: [],
+    openPrs: [inProgressPr],
+    openIssues: [],
+    prevPoState: makePrevState(inProgressPr, { lastNonIdleAtMs: t0 - 60 * 60_000 }),
+    config: cfg,
+    nowMs: t0,
+    multiSignal: true,
+  });
+  assert.equal(rInProgress.stalledPrs.length, 0);
+  assert.equal(rInProgress.shouldWake, false, 'in-progress PR with pending CI must remain in healthyInFlightPrs');
+
+  // 6) README documents 2.33.2 upgrade.
+  assert.match(read('README.md'), /### Upgrading to 2\.33\.2/);
 });
