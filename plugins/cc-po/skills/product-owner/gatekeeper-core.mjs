@@ -832,9 +832,16 @@ export function evaluateSignals({
         && ci.pending === 0
         && prUpdatedMs > 0
         && (nowMs - prUpdatedMs) >= staleReadyPrMinutes * 60_000;
+      const isStaleBlockedPr = !prIsBlocked
+        && !prIsOwnerHeld
+        && (mergeState === 'BLOCKED' || mergeState === 'BEHIND')
+        && ci.fail === 0
+        && ci.pending === 0
+        && prUpdatedMs > 0
+        && (nowMs - prUpdatedMs) >= staleReadyPrMinutes * 60_000;
       const isStalledPr = !prIsBlocked
         && !prIsOwnerHeld
-        && (mergeState === 'DIRTY' || reviewDecision === 'CHANGES_REQUESTED' || ci.fail > 0 || isStaleReadyPr);
+        && (mergeState === 'DIRTY' || reviewDecision === 'CHANGES_REQUESTED' || ci.fail > 0 || isStaleReadyPr || isStaleBlockedPr);
       if (isStalledPr) {
         stalledPrs.push({
           number: pr.number,
@@ -842,8 +849,9 @@ export function evaluateSignals({
           reviewDecision: reviewDecision || null,
           ciFail: ci.fail,
           staleReady: isStaleReadyPr,
+          staleBlocked: isStaleBlockedPr,
         });
-      } else {
+      } else if (!prIsBlocked && !prIsOwnerHeld) {
         healthyInFlightPrs.push(pr);
       }
     }

@@ -328,6 +328,7 @@ function buildClaudeWakeMessage({ po, config, evalResult, restartTimes, nowIso }
       if (pr.reviewDecision === 'CHANGES_REQUESTED') flags.push('CHANGES_REQUESTED');
       if (pr.ciFail > 0) flags.push(`CI fail:${pr.ciFail}`);
       if (pr.staleReady) flags.push('ready-idle');
+      if (pr.staleBlocked) flags.push('blocked-idle');
       return `#${pr.number} (${flags.join(', ')})`;
     }).join(', ');
     const extra = stalledPrs.length > 6 ? `, +${stalledPrs.length - 6} more` : '';
