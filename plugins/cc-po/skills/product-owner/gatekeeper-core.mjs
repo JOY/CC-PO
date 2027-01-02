@@ -594,7 +594,8 @@ export function evaluateSignals({
       signals: {},
       readyPrs: null,
       changedPrs: [],
-      stalledPrs: [],
+            stalledPrs: [],
+      heldPrNumbers: [],
       stalledSubs: [],
       triggeredIssues: [],
       dispatchableBacklogNumbers: [],
@@ -667,7 +668,8 @@ export function evaluateSignals({
       signals: { waitingForUser: true },
       readyPrs: null,
       changedPrs: [],
-      stalledPrs: [],
+            stalledPrs: [],
+      heldPrNumbers: [],
       stalledSubs: [],
       triggeredIssues: [],
       dispatchableBacklogNumbers: [],
@@ -697,7 +699,8 @@ export function evaluateSignals({
       signals: {},
       readyPrs: null,
       changedPrs: [],
-      stalledPrs: [],
+            stalledPrs: [],
+      heldPrNumbers: [],
       stalledSubs: [],
       triggeredIssues: [],
       idleSubs: [],
@@ -716,7 +719,8 @@ export function evaluateSignals({
       signals: {},
       readyPrs: null,
       changedPrs: [],
-      stalledPrs: [],
+            stalledPrs: [],
+      heldPrNumbers: [],
       stalledSubs: [],
       triggeredIssues: [],
       idleSubs: [],
@@ -767,7 +771,8 @@ export function evaluateSignals({
         signals: { backoff: { consecutiveUnanswered, requiredBackoffMs, elapsedSinceAttempt } },
         readyPrs: null,
         changedPrs: [],
-        stalledPrs: [],
+              stalledPrs: [],
+      heldPrNumbers: [],
         stalledSubs: [],
         triggeredIssues: [],
         dispatchableBacklogNumbers: [],
@@ -804,6 +809,7 @@ export function evaluateSignals({
   let ownPrs = null;
   let readyPrs = null;
   const stalledPrs = [];
+  const heldPrNumbers = [];
   const healthyInFlightPrs = [];
   const currentPrFingerprints = {};
   if (validOpenPrs !== null) {
@@ -815,7 +821,11 @@ export function evaluateSignals({
       const hasAnyLineLabel = names.some((l) => LINE_LABEL_RE.test(l));
       return !hasAnyLineLabel && trackedPrSet.has(pr.number);
     });
-    readyPrs = ownPrs.filter((pr) => pr.mergeStateStatus === 'CLEAN' || pr.mergeStateStatus === 'UNSTABLE');
+    readyPrs = ownPrs.filter((pr) => {
+      if (pr.mergeStateStatus !== 'CLEAN' && pr.mergeStateStatus !== 'UNSTABLE') return false;
+      const names = normalizeLabelNames(pr.labels);
+      return !names.some((l) => PR_BLOCKED_LABEL_RE.test(l) || OWNER_HOLD_LABEL_RE.test(l));
+    });
     const staleReadyPrMinutes = positiveInt(config?.staleReadyPrMinutes, DEFAULT_STALE_READY_PR_MINUTES);
     for (const pr of ownPrs) {
       currentPrFingerprints[String(pr.number)] = buildPrFingerprint(pr);
@@ -835,6 +845,7 @@ export function evaluateSignals({
         && (nowMs - prUpdatedMs) >= staleReadyPrMinutes * 60_000;
       const isStaleBlockedPr = !prIsBlocked
         && !prIsOwnerHeld
+        && pr.statusCheckRollup !== undefined
         && (mergeState === 'BLOCKED' || mergeState === 'BEHIND')
         && ci.fail === 0
         && ci.pending === 0
@@ -852,11 +863,14 @@ export function evaluateSignals({
           staleReady: isStaleReadyPr,
           staleBlocked: isStaleBlockedPr,
         });
-      } else if (!prIsBlocked && !prIsOwnerHeld) {
+      } else if (prIsBlocked || prIsOwnerHeld) {
+        heldPrNumbers.push(pr.number);
+      } else {
         healthyInFlightPrs.push(pr);
       }
     }
     stalledPrs.sort((a, b) => b.number - a.number);
+    heldPrNumbers.sort((a, b) => b - a);
   }
 
   const reasons = [];
@@ -1497,6 +1511,7 @@ export function evaluateSignals({
     readyPrs,
     changedPrs,
     stalledPrs,
+    heldPrNumbers,
     stalledSubs,
     triggeredIssues,
     dispatchableBacklogNumbers,

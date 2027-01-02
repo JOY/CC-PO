@@ -7955,24 +7955,82 @@ test('2.33.2 wakes POs on unattended BLOCKED/BEHIND PRs idle >= 60m and does not
   assert.equal(rPendingBlocked.shouldWake, false);
   assert.equal(rPendingBlocked.stalledPrs.length, 0);
 
-  // 4) Explicitly labeled `blocked` or `owner-action` PR does NOT enter stalledPrs AND does NOT freeze emptyLineBrainstorm.
-  for (const holdLabel of ['blocked', 'owner-action']) {
-    const heldPr = { ...staleBlockedPr, labels: [{ name: 'line:client' }, { name: holdLabel }] };
-    const rHeld = evaluateSignals({
-      po,
-      session,
-      subSessions: [],
-      openPrs: [heldPr],
-      openIssues: [],
-      prevPoState: makePrevState(heldPr, { lastNonIdleAtMs: t0 - 60 * 60_000 }),
-      config: cfg,
-      nowMs: t0,
-      multiSignal: true,
-    });
-    assert.equal(rHeld.stalledPrs.length, 0, `${holdLabel} PR must not enter stalledPrs`);
-    assert.equal(rHeld.shouldWake, true, `${holdLabel} PR must not freeze emptyLineBrainstorm`);
-    assert.equal(rHeld.signals.safetyHeartbeat?.mode, 'empty-brainstorm', `${holdLabel} PR must allow empty-brainstorm`);
+  // 4) Explicitly labeled `blocked` or `owner-action` PR (including CLEAN/UNSTABLE) does NOT enter stalledPrs or readyPrs,
+  // records heldPrNumbers, and triggers full EMPTY-LINE BRAINSTORM REQUIRED in both Agy and Claude message builders.
+  for (const mergeStateStatus of ['BLOCKED', 'CLEAN', 'UNSTABLE']) {
+    for (const holdLabel of ['blocked', 'owner-action']) {
+      const heldPr = { ...staleBlockedPr, mergeStateStatus, labels: [{ name: 'line:client' }, { name: holdLabel }] };
+      const rHeld = evaluateSignals({
+        po,
+        session,
+        subSessions: [],
+        openPrs: [heldPr],
+        openIssues: [],
+        prevPoState: makePrevState(heldPr, { lastNonIdleAtMs: t0 - 60 * 60_000 }),
+        config: cfg,
+        nowMs: t0,
+        multiSignal: true,
+      });
+      assert.equal(rHeld.stalledPrs.length, 0, `${mergeStateStatus}/${holdLabel} PR must not enter stalledPrs`);
+      assert.deepEqual(rHeld.heldPrNumbers, [heldPr.number], `${mergeStateStatus}/${holdLabel} PR must record heldPrNumbers`);
+      assert.deepEqual(rHeld.readyPrs, [], `${mergeStateStatus}/${holdLabel} PR must be excluded from readyPrs`);
+      assert.equal(rHeld.shouldWake, true, `${mergeStateStatus}/${holdLabel} PR must not freeze emptyLineBrainstorm`);
+      assert.equal(rHeld.signals.safetyHeartbeat?.mode, 'empty-brainstorm', `${mergeStateStatus}/${holdLabel} PR must allow empty-brainstorm`);
+
+      const agyHeldGk = evaluateGatekeeper({
+        config: cfg,
+        poInspections: new Map([[po.title, { po: session, subSessions: [] }]]),
+        restartTimes: {},
+        openPrs: [heldPr],
+        openIssues: [],
+        prevState: { poStates: { [po.conversationId]: makePrevState(heldPr, { lastNonIdleAtMs: t0 - 60 * 60_000 }) } },
+        nowMs: t0,
+      });
+      assert.match(agyHeldGk.actions[0].message, /EMPTY-LINE BRAINSTORM REQUIRED/);
+      assert.match(agyHeldGk.actions[0].message, /0 actionable open PRs \(held: #1704\)/);
+      assert.match(agyHeldGk.actions[0].message, /Ready PRs of your line: none\./);
+      assert.doesNotMatch(agyHeldGk.actions[0].message, /Ready PRs of your line:[^.]*#1704/);
+
+      const claudeHeldGk = evaluateClaudeGatekeeper({
+        repo: cfg.repo,
+        config: cfg,
+        pos: [po],
+        sessions: [{
+          session_id: po.conversationId,
+          title: po.title,
+          status: 'idle',
+          last_activity_at: new Date(session.lastPlannerMs).toISOString(),
+          last_turn_at: new Date(session.lastPlannerMs).toISOString(),
+        }],
+        restartTimes: {},
+        openPrs: [heldPr],
+        openIssues: [],
+        prevState: { poStates: { [po.conversationId]: makePrevState(heldPr, { lastNonIdleAtMs: t0 - 60 * 60_000 }) } },
+        nowMs: t0,
+      });
+      assert.equal(claudeHeldGk.wakeList.length, 1);
+      assert.match(claudeHeldGk.wakeList[0].message, /EMPTY-LINE BRAINSTORM REQUIRED/);
+      assert.match(claudeHeldGk.wakeList[0].message, /0 actionable open PRs \(held: #1704\)/);
+      assert.match(claudeHeldGk.wakeList[0].message, /Ready PRs of your line: none\./);
+      assert.doesNotMatch(claudeHeldGk.wakeList[0].message, /Ready PRs of your line:[^.]*#1704/);
+    }
   }
+
+  // 4b) Stale BLOCKED PR with statusCheckRollup: undefined (midFields fallback) must NOT be treated as finished CI.
+  const noRollupBlockedPr = { ...staleBlockedPr, statusCheckRollup: undefined };
+  const rNoRollup = evaluateSignals({
+    po,
+    session,
+    subSessions: [],
+    openPrs: [noRollupBlockedPr],
+    openIssues: [],
+    prevPoState: makePrevState(noRollupBlockedPr),
+    config: cfg,
+    nowMs: t0,
+    multiSignal: true,
+  });
+  assert.equal(rNoRollup.stalledPrs.length, 0);
+  assert.equal(rNoRollup.shouldWake, false);
 
   // 5) PR labeled `in-progress` with pending CI stays in healthyInFlightPrs (does NOT trigger 25m empty-brainstorm).
   const inProgressPr = {
